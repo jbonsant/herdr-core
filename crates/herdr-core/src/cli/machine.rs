@@ -46,6 +46,15 @@ pub(super) fn machine(
 ) -> Result<Out, RpcError> {
     let s = |v: &Value| v.as_str().unwrap_or_default().to_string();
     Ok(match action {
+        MachineCmd::Add(MachineAddParams { install: true, .. }) | MachineCmd::Update(_)
+            if option_env!("HC_CONTROL_PIN").is_some() =>
+        {
+            return Err(RpcError::new(
+                "refused",
+                "remote installation is disabled in a pinned build",
+                "qualify the binary on the remote host first",
+            ));
+        }
         MachineCmd::Add(p) => {
             let target =
                 p.via.clone().or_else(|| p.target.clone().map(crate::machines::ssh_target)).unwrap_or_default();
@@ -54,7 +63,11 @@ pub(super) fn machine(
                 crate::machines::login(paths, reach)?;
             }
             let m = match call("machine.add", to(&p)) {
-                Err(e) if (p.install || at_terminal()) && matches!(e.kind.as_str(), "hc_missing" | "incompatible") => {
+                Err(e)
+                    if option_env!("HC_CONTROL_PIN").is_none()
+                        && (p.install || at_terminal())
+                        && matches!(e.kind.as_str(), "hc_missing" | "incompatible") =>
+                {
                     let what = if e.kind == "hc_missing" { "has no hc" } else { "has an hc too old to talk to" };
                     if !p.install {
                         eprint!("{target} {what}. Copy this hc ({}) there? [Y/n] ", env!("CARGO_PKG_VERSION"));

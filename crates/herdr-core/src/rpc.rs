@@ -150,7 +150,10 @@ pub fn openrpc(methods: Vec<Value>, defs: Map<String, Value>, version: &str, gen
 pub fn share_definitions(mut methods: Vec<Value>, mut defs: Map<String, Value>) -> (Vec<Value>, Map<String, Value>) {
     let used_elsewhere = |name: &str, defs: &Map<String, Value>, methods: &[Value]| {
         let needle = format!("\"#/$defs/{name}\"");
-        let in_results = methods.iter().any(|m| m["result"].to_string().contains(&needle));
+        // Parameters inlined above can themselves contain a shared parameter type.
+        let in_results = methods
+            .iter()
+            .any(|m| m["result"].to_string().contains(&needle) || m["params"].to_string().contains(&needle));
         in_results || defs.iter().any(|(k, v)| k != name && v.to_string().contains(&needle))
     };
     let params: Vec<Option<String>> = methods.iter().map(|m| ref_name(&m["params"]).map(String::from)).collect();

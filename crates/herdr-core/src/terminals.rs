@@ -217,6 +217,9 @@ pub struct Registry {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub holder_pids: BTreeMap<String, u32>,
     pub terminals: BTreeMap<u32, Terminal>,
+    /// Authority and receipt metadata, never exposed by ordinary terminal reads.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) controls: BTreeMap<u32, crate::api::Control>,
     /// Viewer drafts saved only for planned handover; older cores ignore this field.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub drafts: BTreeMap<u32, crate::input::SavedGate>,
@@ -402,6 +405,9 @@ impl Registry {
             .values()
             .filter_map(|t| {
                 let at = t.finished_ms?;
+                if self.controls.get(&t.id()).is_some_and(crate::api::Control::observing) {
+                    return None;
+                }
                 let clock = match parent_live(t) {
                     true if t.seen < t.news => None,
                     true => Some(t.seen_ms.unwrap_or(at).max(at)),

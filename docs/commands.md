@@ -18,6 +18,7 @@ Terminals
   ls                          list live terminals (--all: finished too)
                               --table prints a table even when piped
   get <t>                     show one terminal
+  control <tN> [--pause]      inspect local input authority or request human control
   attach [t]                  put this terminal on it (ctrl+\ detaches)
   read <t>                    print its screen and history
   kill <t>                    end its program
@@ -100,6 +101,22 @@ Options:
       --json               JSON output even in a terminal
       --session <SESSION>  The hc session to reach, like HC_SESSION (one command that reads the same in sh, cmd and PowerShell)
   -h, --help               Print help
+```
+
+## hc control
+
+```text
+Inspect input authority on the running local core
+
+Usage: hc control [OPTIONS] <TERMINAL>
+
+Arguments:
+  <TERMINAL>  Exact local terminal ID, such as t7
+
+Options:
+      --json   JSON output even in a terminal
+      --pause  Request human input control. An issued operation may still need reconciliation
+  -h, --help   Print help
 ```
 
 ## hc events

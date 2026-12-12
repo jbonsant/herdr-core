@@ -247,6 +247,16 @@ impl Outbox {
         }
     }
 
+    /// Discard all viewer backlog on an input handoff. A paused stream
+    /// must still wait for its attach response before sending CLOSE.
+    pub(crate) fn retire(&mut self, channel: u32, reason: &[u8]) {
+        if let Some(s) = self.streams.get_mut(&channel) {
+            s.pending.clear();
+            s.resizes.clear();
+            s.ending = Some(reason.to_vec());
+        }
+    }
+
     /// Ends a stream now (the viewer detached): whatever is queued is dropped.
     pub fn close(&mut self, channel: u32, reason: &[u8]) {
         self.streams.remove(&channel);

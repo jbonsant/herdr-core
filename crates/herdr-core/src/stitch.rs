@@ -172,6 +172,9 @@ impl Core {
     pub async fn stitch(&self, id: u32, lines: usize) -> Option<(String, bool)> {
         // Nothing printed since a read that covers this one: answer from memory.
         let ready = |st: &crate::runtime::State| -> Result<Option<(String, bool)>, ()> {
+            if st.protected(id) {
+                return Err(());
+            }
             let t = st.reg.terminals.get(&id).filter(|t| t.is_live()).ok_or(())?;
             let screen = st.screens.get(&id).ok_or(())?;
             let busy = t.status.as_ref().is_some_and(|s| matches!(s.state.as_str(), "working" | "blocked" | "error"));

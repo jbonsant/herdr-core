@@ -173,6 +173,9 @@ fn finish_reason(killed: bool, stopping: bool, host_shutdown: bool) -> &'static 
 impl Core {
     pub fn start(paths: Paths, info: CoreInfo) -> io::Result<Arc<Core>> {
         let mut reg: Registry = read_state(&paths.state.join("terminals.json"))?;
+        for control in reg.controls.values_mut() {
+            control.revoke();
+        }
         crate::resume::prepare_state(&paths.state, &mut reg);
         let docs_path = paths.state.join("docs.json");
         let docs = read_state(&docs_path).unwrap_or_else(|e| {
@@ -501,6 +504,9 @@ impl Core {
             let replies = st.reg.replies.remove(&id).unwrap_or_default();
             if handover {
                 let mut held = st.gates.entry(id).or_default().set_busy(false);
+                if st.protected(id) {
+                    held.clear();
+                }
                 held.extend(replies);
                 if let Some(link) = st.link(id) {
                     link.input(id, &held);
@@ -622,6 +628,7 @@ impl Core {
         let Some(at) = st.holders.iter().position(|l| l.instance == instance) else { return };
         // Kept to the end: dropping it wakes a goodbye, which must find the sweep below counted.
         let link = st.holders.remove(at);
+        self.revoke_holder(&mut st, &instance);
         let current = link.current;
         let pid = link.pid;
         let cause = match &ended {
@@ -821,6 +828,9 @@ impl Core {
             let change = crate::status::reset(t);
             self.status_changed(st, id, change);
         }
+        if let Some(c) = st.reg.controls.get_mut(&id) {
+            c.revoke();
+        }
         st.reg.finish(id, exit.code, exit.signal, reason, now_ms());
         let finished_ms = st.reg.terminals.get(&id).and_then(|t| t.finished_ms);
         let end = serde_json::json!({"reason": reason, "exit_code": exit.code, "signal": exit.signal, "finished_ms": finished_ms});
@@ -881,6 +891,7 @@ impl Core {
         // Gone before it is announced: a fresh snapshot for a subscriber that
         // fell behind must not bring it back.
         let Some(was) = st.reg.terminals.remove(&id) else { return };
+        st.reg.controls.remove(&id);
         self.emit_from(st, "removed", id, serde_json::json!({}), Some(&was));
         let _ = std::fs::remove_file(self.snapshot_path(id));
         crate::api::forget_puts(st, |t| t.terminal == id);

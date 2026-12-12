@@ -49,6 +49,14 @@ enum Cmd {
     },
     /// Show one terminal.
     Get(TerminalParams),
+    /// Inspect input authority on the running local core.
+    Control {
+        /// Exact local terminal ID, such as t7.
+        terminal: String,
+        /// Request human input control. An issued operation may still need reconciliation.
+        #[arg(long)]
+        pause: bool,
+    },
     /// End a terminal's program (hangup, then escalate).
     Kill(TerminalParams),
     /// Remove a finished terminal.
@@ -457,6 +465,7 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             let human = describe(&r);
             Out { json: r, human }
         }
+        Cmd::Control { terminal, pause } => control(&paths, &terminal, pause)?,
         Cmd::Kill(mut p) => {
             (p.terminal, p.caller) = (pick(p.terminal)?, Some(caller()));
             let r = call("terminal.kill", to(&p))?;
@@ -585,6 +594,13 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             Out { json: r, human }
         }
         Cmd::Server { action: ServerCmd::Stop } => stop(&paths)?,
+        Cmd::Update { .. } if option_env!("HC_CONTROL_PIN").is_some() => {
+            return Err(RpcError::new(
+                "refused",
+                "updates are disabled for this pinned input-control build",
+                "keep the pinned binary until protected sessions are reconciled and a compatible replacement is verified",
+            ));
+        }
         Cmd::Update { from: None, version, force } => {
             let this = format!("hc {}", env!("CARGO_PKG_VERSION"));
             if let Some(v) = &version
@@ -640,6 +656,42 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             None => return Ok(None),
         },
     }))
+}
+
+/// Keep inspection and conditional pause on one existing connection. Never
+/// start a replacement core or retry against a different authority generation.
+fn control(paths: &Paths, terminal: &str, pause: bool) -> Result<Out, RpcError> {
+    if crate::terminals::parse_id(terminal).is_none() {
+        return Err(RpcError::new(
+            "usage",
+            "control requires a local terminal ID",
+            "use an address like t7 on its owning core",
+        ));
+    }
+    let stream = client::require_existing(paths)?;
+    let request = |params| client::call(&stream, "terminal.control", params);
+    let mut r = request(json!({"terminal": terminal, "op": "inspect"}))?;
+    if pause && r["mode"] == "controller" {
+        let state = r["authority"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| RpcError::internal("missing control authority"))?;
+        r = request(json!({
+            "terminal": terminal, "op": "pause", "if_state": state,
+            "request_id": crate::platform::random_hex()
+        }))?;
+    }
+    let mode = r["mode"].as_str().unwrap_or_default();
+    let notice = match mode {
+        "unmanaged" => "No input controller is enrolled.",
+        "controller" => "Viewer input is disabled. Use --pause to request human control.",
+        "draining" => "An issued operation is unresolved. Do not type until reconciliation confirms human mode.",
+        "human" => "Reattach and verify the live session and current prompt before typing.",
+        _ => return Err(RpcError::internal("unknown input control mode")),
+    };
+    let human = format!("{terminal} · {mode} · {notice}");
+    r["notice"] = notice.into();
+    Ok(Out { json: r, human })
 }
 
 /// A request as the JSON the API takes.
@@ -821,6 +873,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("run", "terminal.run"),
     ("ls", "terminal.list"),
     ("get", "terminal.get"),
+    ("control", "terminal.control"),
     ("kill", "terminal.kill"),
     ("rm", "terminal.rm"),
     ("label", "terminal.label"),
@@ -849,10 +902,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("machine rename", "machine.rename"),
     ("machine rm", "machine.rm"),
 ];
-/// Methods without a command: handshake, opaque document storage, and the
-/// pieces of a put between cores.
+/// API-only handshake, protected launch, documents and inter-core upload pieces.
 pub const API_ONLY: &[&str] = &[
     "hello",
+    "terminal.run_protected",
     "doc.get",
     "doc.set",
     "terminal.put_begin",

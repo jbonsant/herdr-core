@@ -55,6 +55,16 @@ inspection, even after the core restarts. To recover: `hc read <t>`; resolve rea
 `hc keys <t> down enter`), then send the task. Do not blindly resend after a
 failed send: it may still have arrived; read first.
 
+## Protected input (custom input_control_v1 builds)
+
+Inspect a local address with `hc control t1`. On an enrolled terminal,
+ordinary send, keys, interrupt, injected notes and scrolling reads are
+restricted. A controller keeps viewers read-only. Never try another input
+path. The operator can run `hc control t1 --pause` on the owner.
+Wait for human mode and reattach before typing. Draining means a receiver
+may have the operation and its outcome needs reconciliation. A grant or
+an issued receipt alone establishes no application acceptance. Keep monitoring.
+
 ## Talk, wait, and collect results
 
 ```sh

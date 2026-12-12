@@ -37,6 +37,7 @@ struct ReplyStart {
 /// A person's typing, as it affects agent input to one terminal.
 #[derive(Default)]
 pub struct Gate {
+    pub(crate) revision: u64,
     last_human: Option<Instant>,
     /// An agent's input is going in right now: viewer input waits.
     busy: bool,
@@ -66,6 +67,12 @@ pub struct SavedGate {
 }
 
 impl Gate {
+    pub(crate) fn in_flight(&self) -> bool {
+        self.busy || !self.held.is_empty()
+    }
+    pub(crate) fn draft_pending(&self) -> bool {
+        self.draft > 0 || self.pasting || !self.sequence.is_empty() || self.reply.is_some()
+    }
     pub fn snapshot(&self) -> Option<SavedGate> {
         if self.last_human.is_none() && self.held.is_empty() {
             return None;
@@ -384,6 +391,9 @@ impl Core {
         submits: bool,
         prepare: impl FnOnce(&State, &Terminal) -> Result<(T, Vec<Step>), RpcError>,
     ) -> Result<T, RpcError> {
+        if self.lock().protected(id) {
+            return Err(crate::api::restricted());
+        }
         let draft = draft_timeout(&self.paths.config);
         let queue = self.lock().queues.entry(id).or_default().clone();
         let sends = self.lock().sends.entry(id).or_default().clone();
@@ -392,7 +402,13 @@ impl Core {
             if submits {
                 loop {
                     crate::server::check_cancelled()?;
-                    let left = self.lock().gates.get(&id).map_or(Duration::ZERO, |g| g.wait(quiet, true, draft));
+                    let left = {
+                        let st = self.lock();
+                        if st.protected(id) {
+                            return Err(crate::api::restricted());
+                        }
+                        st.gates.get(&id).map_or(Duration::ZERO, |g| g.wait(quiet, true, draft))
+                    };
                     if left.is_zero() || !self.lock().reg.terminals.get(&id).is_some_and(|t| t.is_live()) {
                         break;
                     }
@@ -406,6 +422,9 @@ impl Core {
                 }
                 let left = {
                     let mut st = self.lock();
+                    if st.protected(id) {
+                        return Err(crate::api::restricted());
+                    }
                     let t = st.reg.terminals.get(&id).filter(|t| t.is_live()).ok_or_else(|| {
                         RpcError::new(
                             "finished",
@@ -488,6 +507,9 @@ impl Core {
     ) -> Result<Sent, RpcError> {
         if let Some(t) = self.lock().reg.terminals.get(&id) {
             t.check_program()?;
+        }
+        if self.lock().protected(id) {
+            return Err(crate::api::restricted());
         }
         self.settle(id).await?;
         let (status, turn, reported) = self

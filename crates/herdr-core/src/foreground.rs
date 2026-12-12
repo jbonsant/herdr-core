@@ -193,6 +193,7 @@ impl Core {
                     crate::status::reset(t)
                 });
                 let foreground_changed = t.foreground != now;
+                let changed_program = t.foreground.is_some() && foreground_changed;
                 if let Some(f) = &now {
                     t.last_cwd = Some(f.cwd.clone());
                 }
@@ -202,6 +203,10 @@ impl Core {
                 }
                 if let Some(change) = change {
                     self.status_changed(&mut st, id, change);
+                }
+                if changed_program && st.protected(id) {
+                    let gate = st.gates.entry(id).or_default();
+                    gate.revision = gate.revision.wrapping_add(1);
                 }
                 if foreground_changed {
                     self.emit(&mut st, "foreground", id, serde_json::to_value(&now).unwrap_or_default());

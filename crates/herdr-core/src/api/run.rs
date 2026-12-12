@@ -2,12 +2,34 @@
 
 use super::*;
 
-pub(super) async fn terminal_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunResult, RpcError> {
+pub(super) async fn terminal_run(core: Ctx<'_>, p: RunParams) -> Result<RunResult, RpcError> {
+    launch(core, p, None).await
+}
+
+pub(super) async fn terminal_run_protected(core: Ctx<'_>, p: ProtectedRun) -> Result<RunResult, RpcError> {
+    if core.conn.is_some()
+        || p.run.argv.is_empty()
+        || p.run.line.is_some()
+        || p.run.parent.is_some()
+        || p.run.on.is_some()
+        || !p.run.no_parent
+        || p.run.rm
+    {
+        return Err(restricted());
+    }
+    let control = Control::new(&p.key, p.receiver_hash)?;
+    launch(core, p.run, Some(control)).await
+}
+
+async fn launch(core: Ctx<'_>, mut p: RunParams, control: Option<Control>) -> Result<RunResult, RpcError> {
     // A template is found only by template lookup, never by terminal name.
     let template = match p.argv.first() {
         Some(name) => crate::templates::load(&core.paths, name)?,
         None => None,
     };
+    if control.is_some() && template.is_some() {
+        return Err(restricted());
+    }
     let first = template.as_ref().map(|t| crate::templates::first_message(t, &p.argv[1..].join(" ")));
     match (&template, p.line.take(), p.argv.is_empty()) {
         // A shell line (VAR=value prefixes, quotes, ~); sh replaces itself with a single command.
@@ -27,7 +49,7 @@ pub(super) async fn terminal_run(core: Ctx<'_>, mut p: RunParams) -> Result<RunR
             p.env.insert(pager.into(), "cat".into());
         }
     }
-    let started = start(core, p, template).await?;
+    let started = start(core, p, template, control).await?;
     let id = started.id();
     let first_message = match first.filter(|text| !text.is_empty()) {
         Some(text) => Some(core.first_message(id, quiet_ready, &text, caller.as_deref()).await),
@@ -92,6 +114,7 @@ pub(super) async fn start(
     core: &Arc<Core>,
     p: RunParams,
     template: Option<crate::templates::Template>,
+    control: Option<Control>,
 ) -> Result<Terminal, RpcError> {
     not_stopping(&core.lock())?;
     core.ensure_holder().await.map_err(|e| {
@@ -153,7 +176,13 @@ pub(super) async fn start(
             rows,
             identity: identity.clone(),
         };
+        if let Some(c) = &control {
+            c.check_new(&st)?;
+        }
         let id = st.reg.create(new, now_ms())?;
+        if let Some(control) = control {
+            st.reg.controls.insert(id, control);
+        }
         let mut screen = ghostty_vt::Terminal::new(cols, rows, settings.history_bytes());
         screen.set_xtversion(&identity);
         if let Some(display) = &p.display {

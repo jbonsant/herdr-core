@@ -236,10 +236,12 @@ impl Core {
     async fn deliver_notes(self: Arc<Self>, parent: u32) {
         let enabled = self.notes_on();
         loop {
-            let ready = |st: &State| st.reg.terminals.get(&parent).is_none_or(|t| !t.is_live() || can_take_note(t));
+            let ready = |st: &State| {
+                st.protected(parent) || st.reg.terminals.get(&parent).is_none_or(|t| !t.is_live() || can_take_note(t))
+            };
             while !self.wait_for(Duration::from_secs(60), ready).await {}
             let alive = self.lock().reg.terminals.get(&parent).is_some_and(|t| t.is_live());
-            if !alive || !enabled {
+            if !alive || !enabled || self.lock().protected(parent) {
                 break;
             }
             match self.type_note(parent).await {
@@ -286,8 +288,9 @@ impl Core {
         let told: Vec<(u32, u64)> = match typed {
             Ok(told) => told,
             Err(e) => {
-                if !afar.is_empty() {
-                    self.lock().afar_notes.entry(parent).or_default().splice(0..0, afar);
+                let mut st = self.lock();
+                if !afar.is_empty() && !st.protected(parent) {
+                    st.afar_notes.entry(parent).or_default().splice(0..0, afar);
                 }
                 return Err(e);
             }

@@ -33,6 +33,7 @@ pub struct Viewer {
     pub conn: Arc<Conn>,
     pub channel: u32,
     pub observe: bool,
+    restricted: bool,
     resize_notifications: bool,
     repaint_pending: bool,
     size: (u16, u16),
@@ -67,6 +68,26 @@ pub struct AttachRequest {
 }
 
 impl Core {
+    /// Downgrade every existing writer in place. On release, retire only
+    /// downgraded streams so delayed keyboard frames cannot regain authority.
+    pub(crate) fn control_viewers(&self, st: &mut State, id: u32) {
+        let observe = st.observing(id);
+        if let Some(vs) = st.viewers.get_mut(&id) {
+            vs.retain_mut(|v| {
+                if observe && !v.observe {
+                    v.restricted = true;
+                    v.observe = true;
+                    v.answers = Default::default();
+                }
+                if !observe && v.restricted {
+                    v.conn.with(|out| out.retire(v.channel, br#"{"reason":"input_authority_changed"}"#));
+                    return false;
+                }
+                true
+            });
+        }
+    }
+
     /// Adds a viewer: queues the first paint, then every live byte follows in order.
     pub fn attach(&self, conn: &Arc<Conn>, id: u32, req: AttachRequest) -> Result<u32, RpcError> {
         let mut st = self.lock();
@@ -80,12 +101,19 @@ impl Core {
                 format!("read what it left: hc read {}", crate::terminals::address(id)),
             ));
         }
+        // A relay reusing its local channel cannot prove the input was
+        // generated under the current grant. Require a new stream.
+        if req.resumed && !req.observe && st.protected(id) {
+            return Err(crate::api::restricted());
+        }
+        let restricted = st.observing(id) && !req.observe;
         let channel = conn.new_channel();
         let recovering = st.screens[&id].continuation().is_none();
         st.viewers.entry(id).or_default().push(Viewer {
             conn: conn.clone(),
             channel,
-            observe: req.observe,
+            observe: req.observe || restricted,
+            restricted,
             resize_notifications: req.observe && req.resize_notifications,
             repaint_pending: false,
             size: req.size,
@@ -94,7 +122,7 @@ impl Core {
             recovering,
             answers: Default::default(),
         });
-        if !req.observe {
+        if !req.observe && !restricted {
             self.apply_size(&mut st, id);
         }
         let paint = first_paint(&st, id, req.history);
@@ -263,6 +291,10 @@ impl Core {
         }
         let (status, records, turn, reported, status_ms) =
             (t.status.clone(), t.records.clone(), t.turn, t.reported, t.status_ms);
+        if change.status || change.turn_ended {
+            let gate = st.gates.entry(id).or_default();
+            gate.revision = gate.revision.wrapping_add(1);
+        }
         if change.status {
             self.emit(
                 st,
@@ -306,6 +338,12 @@ impl Core {
             self.touch(&mut st, conn, channel, |_| {})
         };
         if let Some(id) = id {
+            // Even an automatic frame is client-supplied. Invalidate a
+            // sample before parsing it, without treating replies as drafts.
+            if !bytes.is_empty() {
+                let gate = st.gates.entry(id).or_default();
+                gate.revision = gate.revision.wrapping_add(1);
+            }
             let (bytes, answered) = Self::viewer(&mut st, conn, channel).unwrap().1.answers.input(bytes, automatic);
             let mut now = Vec::new();
             let mut from = 0;

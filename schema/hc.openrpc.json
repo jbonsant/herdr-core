@@ -36,6 +36,112 @@
         ],
         "type": "string"
       },
+      "ControlOp": {
+        "enum": [
+          "inspect",
+          "enroll",
+          "resume",
+          "pause",
+          "offer",
+          "cancel",
+          "take",
+          "finish",
+          "reconcile"
+        ],
+        "type": "string"
+      },
+      "ControlReceipt": {
+        "properties": {
+          "outcome": {
+            "type": "string"
+          },
+          "proof": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "request_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "outcome"
+        ],
+        "type": "object"
+      },
+      "ControlResult": {
+        "properties": {
+          "active": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ControlReceipt"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "authority": {
+            "description": "Separate revoke stamp. Unaffected by progress reports.",
+            "type": "string"
+          },
+          "build": {
+            "description": "Custom build identifier. Ordinary version negotiation stays upstream-compatible.",
+            "type": "string"
+          },
+          "delivery": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Delivery"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only on the first successful take. Never returned by inspection or replay."
+          },
+          "mode": {
+            "description": "Current authority, even when a historical receipt was requested.",
+            "type": "string"
+          },
+          "needs_context": {
+            "description": "Controller retains the viewer fence but needs new context.",
+            "type": "boolean"
+          },
+          "receipt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ControlReceipt"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "receiver_configured": {
+            "description": "A credential is provisioned. The receiver still has to qualify each operation.",
+            "type": "boolean"
+          },
+          "replayed": {
+            "type": "boolean"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode",
+          "state",
+          "receiver_configured",
+          "needs_context",
+          "authority",
+          "build",
+          "replayed"
+        ],
+        "type": "object"
+      },
       "CoreInfo": {
         "properties": {
           "id": {
@@ -50,6 +156,47 @@
         "required": [
           "id",
           "name"
+        ],
+        "type": "object"
+      },
+      "Delivery": {
+        "properties": {
+          "context": {
+            "type": "string"
+          },
+          "expires_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "intent": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "type": "string"
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "turn": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "turn",
+          "context",
+          "expires_ms"
         ],
         "type": "object"
       },
@@ -768,6 +915,142 @@
         "required": [
           "removed"
         ],
+        "type": "object"
+      },
+      "RunParams": {
+        "properties": {
+          "argv": {
+            "default": [],
+            "description": "Program and arguments, or a template name and its task. With neither\nargv nor line: that machine's own shell.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "caller": {
+            "description": "Who is calling (`HC_TERMINAL_ID` inside a terminal).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cwd": {
+            "description": "Working directory (default: where hc runs; through the API, the core's;\nwith --on, that machine's home).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "die_with_parent": {
+            "default": false,
+            "description": "Ignored: children end with their parent unless `outlive_parent`.",
+            "type": "boolean"
+          },
+          "display": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Display"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The caller's colors and cell size, answering the program's display queries\nfrom its start. Omitted: Ghostty's defaults until a viewer attaches."
+          },
+          "env": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "description": "Override the core's environment and terminal identity. Omit terminal\nidentity variables to use the core's defaults.",
+            "type": "object"
+          },
+          "keep": {
+            "default": false,
+            "description": "Recover a lost terminal in place using its OSC 7577 resume command, if available, or a shell.",
+            "type": "boolean"
+          },
+          "labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "description": "Labels, key=value (repeatable).",
+            "type": "object"
+          },
+          "line": {
+            "description": "A shell line instead of argv, run by that machine's shell (`sh -c`;\nWindows `%COMSPEC% /d /s /c`). The CLI sends one string with spaces or\nshell signs as a line.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "Name, unique among live terminals: 1-32 of a-z 0-9 - _ .",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "no_notify": {
+            "default": false,
+            "description": "Don't type notes about it into its parent.",
+            "type": "boolean"
+          },
+          "no_parent": {
+            "default": false,
+            "description": "No parent, even when started from a terminal.",
+            "type": "boolean"
+          },
+          "on": {
+            "description": "Run it on another machine (see `hc machine ls`); its address is `machine/t7`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "outlive_parent": {
+            "default": false,
+            "description": "Keep it running when its parent's program ends (by default it ends too).",
+            "type": "boolean"
+          },
+          "parent": {
+            "description": "Parent terminal (default: the terminal it is started from).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rm": {
+            "default": false,
+            "description": "Remove it right after it exits (once a waiting parent has the exit code).",
+            "type": "boolean"
+          },
+          "size": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InitialSize"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Initial size before the program starts. Omitted: the configured\nheadless size (default 200 columns by 120 rows). Later viewers resize normally."
+          },
+          "timeout": {
+            "description": "Seconds before a wait checks in, leaving it running (default: config\n`wait_timeout`, else 180).",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "wait": {
+            "default": false,
+            "description": "Then wait until it is not working, like `terminal.wait`, and return its\noutput (the CLI waits unless --bg).",
+            "type": "boolean"
+          }
+        },
         "type": "object"
       },
       "RunResult": {
@@ -1714,6 +1997,336 @@
       }
     },
     {
+      "description": "Inspect or transfer input authority and exchange one-shot application offers on the owning core's plain socket.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "not_found"
+          },
+          "message": "not_found"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "input_restricted"
+          },
+          "message": "input_restricted"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "control_stale"
+          },
+          "message": "control_stale"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "control_full"
+          },
+          "message": "control_full"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "conflict"
+          },
+          "message": "conflict"
+        }
+      ],
+      "name": "terminal.control",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Reconciled context digest, lowercase SHA-256.",
+          "name": "context",
+          "required": false,
+          "schema": {
+            "description": "Reconciled context digest, lowercase SHA-256.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Offer expiry, Unix milliseconds, at most one minute ahead.",
+          "name": "expires_ms",
+          "required": false,
+          "schema": {
+            "description": "Offer expiry, Unix milliseconds, at most one minute ahead.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "State from a fresh inspection of the same terminal and program.",
+          "name": "if_state",
+          "required": false,
+          "schema": {
+            "description": "State from a fresh inspection of the same terminal and program.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Required on an interrupt offer. Digest of independently verified user authorization.",
+          "name": "intent",
+          "required": false,
+          "schema": {
+            "description": "Required on an interrupt offer. Digest of independently verified user authorization.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Operator key or (only for take and finish) application key. 32 random bytes as lowercase hex.",
+          "name": "key",
+          "required": false,
+          "schema": {
+            "description": "Operator key or (only for take and finish) application key. 32 random bytes as lowercase hex.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "prompt or interrupt. Interrupts never send a key.",
+          "name": "kind",
+          "required": false,
+          "schema": {
+            "description": "prompt or interrupt. Interrupts never send a key.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "op",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/ControlOp"
+          }
+        },
+        {
+          "description": "Receiver-reported outcome or an independently reconciled disposition.",
+          "name": "outcome",
+          "required": false,
+          "schema": {
+            "description": "Receiver-reported outcome or an independently reconciled disposition.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "SHA-256 reference to evidence held by the trusted caller.",
+          "name": "proof",
+          "required": false,
+          "schema": {
+            "description": "SHA-256 reference to evidence held by the trusted caller.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Enrollment only. SHA-256 of the receiver key's ASCII encoding. Omit to disable handoff.",
+          "name": "receiver_hash",
+          "required": false,
+          "schema": {
+            "description": "Enrollment only. SHA-256 of the receiver key's ASCII encoding. Omit to disable handoff.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Unique per protected terminal. Reuse only for the identical request.",
+          "name": "request_id",
+          "required": false,
+          "schema": {
+            "description": "Unique per protected terminal. Reuse only for the identical request.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Offer ID for cancellation, receipt inspection, take or settlement.",
+          "name": "target",
+          "required": false,
+          "schema": {
+            "description": "Offer ID for cancellation, receipt inspection, take or settlement.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Exact local address. Send directly to the owning core.",
+          "name": "terminal",
+          "required": true,
+          "schema": {
+            "description": "Exact local address. Send directly to the owning core.",
+            "type": "string"
+          }
+        },
+        {
+          "description": "Prompt body. Kept in memory only.",
+          "name": "text",
+          "required": false,
+          "schema": {
+            "description": "Prompt body. Kept in memory only.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Application turn ID. The receiver must independently verify it.",
+          "name": "turn",
+          "required": false,
+          "schema": {
+            "description": "Application turn ID. The receiver must independently verify it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/ControlResult"
+        }
+      }
+    },
+    {
+      "description": "Launch a direct program with human input control before it becomes visible. Owner-local, no templates.",
+      "errors": [
+        {
+          "code": -32602,
+          "data": {
+            "kind": "invalid_params"
+          },
+          "message": "invalid_params"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "name_taken"
+          },
+          "message": "name_taken"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "spawn_failed"
+          },
+          "message": "spawn_failed"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "unavailable"
+          },
+          "message": "unavailable"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "input_restricted"
+          },
+          "message": "input_restricted"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "config"
+          },
+          "message": "config"
+        },
+        {
+          "code": -32000,
+          "data": {
+            "kind": "conflict"
+          },
+          "message": "conflict"
+        }
+      ],
+      "name": "terminal.run_protected",
+      "paramStructure": "by-name",
+      "params": [
+        {
+          "description": "Operator key. Never passed to the program.",
+          "name": "key",
+          "required": true,
+          "schema": {
+            "description": "Operator key. Never passed to the program.",
+            "type": "string"
+          }
+        },
+        {
+          "name": "receiver_hash",
+          "required": false,
+          "schema": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Direct program only, with no template, parent or remote selector.",
+          "name": "run",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/RunParams",
+            "description": "Direct program only, with no template, parent or remote selector."
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/RunResult"
+        }
+      }
+    },
+    {
       "description": "Start a program in a new terminal; or, when argv[0] names a template, start its command and send its body plus the rest of argv as the first message once the agent is ready. Returns once it runs (and the first message is sent or not).",
       "errors": [
         {
@@ -2116,6 +2729,13 @@
         {
           "code": -32000,
           "data": {
+            "kind": "input_restricted"
+          },
+          "message": "input_restricted"
+        },
+        {
+          "code": -32000,
+          "data": {
             "kind": "not_found"
           },
           "message": "not_found"
@@ -2170,6 +2790,13 @@
     {
       "description": "Remove a finished terminal.",
       "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "input_restricted"
+          },
+          "message": "input_restricted"
+        },
         {
           "code": -32000,
           "data": {
@@ -2415,6 +3042,13 @@
         {
           "code": -32000,
           "data": {
+            "kind": "input_restricted"
+          },
+          "message": "input_restricted"
+        },
+        {
+          "code": -32000,
+          "data": {
             "kind": "not_found"
           },
           "message": "not_found"
@@ -2563,6 +3197,13 @@
     {
       "description": "Paste text and press Enter after a person sends or clears their draft (at most 60 s since their last key), otherwise after ~3 s of quiet. Keys pressed during delivery are held, then delivered. Refuses a blocked program unless `force`.",
       "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "input_restricted"
+          },
+          "message": "input_restricted"
+        },
         {
           "code": -32000,
           "data": {
@@ -2845,6 +3486,13 @@
         {
           "code": -32000,
           "data": {
+            "kind": "input_restricted"
+          },
+          "message": "input_restricted"
+        },
+        {
+          "code": -32000,
+          "data": {
             "kind": "not_found"
           },
           "message": "not_found"
@@ -2923,6 +3571,13 @@
     {
       "description": "Press the stop key (esc if it reports status, else ctrl+c), then report what was observed. Never escalates.",
       "errors": [
+        {
+          "code": -32000,
+          "data": {
+            "kind": "input_restricted"
+          },
+          "message": "input_restricted"
+        },
         {
           "code": -32000,
           "data": {

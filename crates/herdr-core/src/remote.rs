@@ -641,7 +641,11 @@ async fn from_machine(core: Arc<Core>, m: Machine, line: Arc<Line>, message: Val
     });
     if method == "notes" {
         if let (Some(id), Some(text)) = (parent, params["text"].as_str()) {
-            core.lock().afar_notes.entry(id).or_default().push(text.into());
+            let mut st = core.lock();
+            if st.protected(id) {
+                return;
+            }
+            st.afar_notes.entry(id).or_default().push(text.into());
             let _ = core.jobs.send(crate::notes::Job::Notes(id));
         }
         return;
