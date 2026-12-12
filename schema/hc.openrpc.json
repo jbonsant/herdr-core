@@ -46,7 +46,8 @@
           "cancel",
           "take",
           "finish",
-          "reconcile"
+          "reconcile",
+          "recover"
         ],
         "type": "string"
       },
@@ -123,6 +124,17 @@
           "receiver_configured": {
             "description": "A credential is provisioned. The receiver still has to qualify each operation.",
             "type": "boolean"
+          },
+          "recovery": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Recovery"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Present only after permanent human-only recovery. Earlier receipts remain intact."
           },
           "replayed": {
             "type": "boolean"
@@ -903,6 +915,36 @@
           "text",
           "complete",
           "how"
+        ],
+        "type": "object"
+      },
+      "Recovery": {
+        "description": "Permanent local attestation. No assertion about whether delivery previously happened.",
+        "properties": {
+          "authority": {
+            "type": "string"
+          },
+          "confirmed_ms": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "target",
+          "authority",
+          "confirmed_ms",
+          "outcome"
         ],
         "type": "object"
       },
@@ -2052,6 +2094,30 @@
       "name": "terminal.control",
       "paramStructure": "by-name",
       "params": [
+        {
+          "description": "Recovery only. No pending or delayed effect can still occur.",
+          "name": "confirm_no_pending_effects",
+          "required": false,
+          "schema": {
+            "description": "Recovery only. No pending or delayed effect can still occur.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Recovery only. The local operator confirms the receiver is permanently retired.",
+          "name": "confirm_receiver_retired",
+          "required": false,
+          "schema": {
+            "description": "Recovery only. The local operator confirms the receiver is permanently retired.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
         {
           "description": "Reconciled context digest, lowercase SHA-256.",
           "name": "context",

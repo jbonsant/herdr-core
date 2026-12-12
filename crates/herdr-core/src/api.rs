@@ -25,6 +25,7 @@ pub const FEATURES: &[&str] = &[
     "restart_environment",
     "put_chunks",
     "input_control_v1",
+    "input_control_recovery_v1",
 ];
 pub const FINISHED_LINES: usize = 1000;
 /// Terminal identity variables replaced by the core's defaults unless explicitly overridden.
@@ -368,7 +369,7 @@ async fn terminal_rm(core: Ctx<'_>, p: TerminalParams) -> Result<RemoveResult, R
                 format!("kill it first: hc kill {}", crate::terminals::address(id)),
             ));
         }
-        if st.observing(id) {
+        if st.reg.controls.get(&id).is_some_and(Control::retain_evidence) {
             return Err(restricted());
         }
         core.remove(&mut st, id);

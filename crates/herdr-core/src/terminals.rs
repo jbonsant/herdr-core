@@ -405,7 +405,7 @@ impl Registry {
             .values()
             .filter_map(|t| {
                 let at = t.finished_ms?;
-                if self.controls.get(&t.id()).is_some_and(crate::api::Control::observing) {
+                if self.controls.get(&t.id()).is_some_and(crate::api::Control::retain_evidence) {
                     return None;
                 }
                 let clock = match parent_live(t) {

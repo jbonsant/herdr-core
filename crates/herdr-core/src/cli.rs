@@ -56,6 +56,8 @@ enum Cmd {
         /// Request human input control. An issued operation may still need reconciliation.
         #[arg(long)]
         pause: bool,
+        #[command(flatten)]
+        recovery: RecoveryArgs,
     },
     /// End a terminal's program (hangup, then escalate).
     Kill(TerminalParams),
@@ -130,6 +132,23 @@ enum Cmd {
         #[arg(long)]
         socket: std::path::PathBuf,
     },
+}
+
+#[derive(clap::Args)]
+struct RecoveryArgs {
+    /// Permanently disable automation for this terminal while leaving the delivery outcome unknown.
+    #[arg(long, value_name = "OFFER_ID", conflicts_with = "pause",
+          requires_all = ["authority", "confirm_receiver_retired", "confirm_no_pending_effects"])]
+    recover: Option<String>,
+    /// Exact authority from a separate inspection of the draining terminal.
+    #[arg(long, value_name = "STAMP", requires = "recover")]
+    authority: Option<String>,
+    /// Confirm the receiver cannot restart or deliver this operation.
+    #[arg(long, requires = "recover")]
+    confirm_receiver_retired: bool,
+    /// Confirm no pending or delayed effect can still occur.
+    #[arg(long, requires = "recover")]
+    confirm_no_pending_effects: bool,
 }
 
 const HELP: &str = include_str!("help.txt");
@@ -465,7 +484,7 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
             let human = describe(&r);
             Out { json: r, human }
         }
-        Cmd::Control { terminal, pause } => control(&paths, &terminal, pause)?,
+        Cmd::Control { terminal, pause, recovery } => control(&paths, &terminal, pause, recovery)?,
         Cmd::Kill(mut p) => {
             (p.terminal, p.caller) = (pick(p.terminal)?, Some(caller()));
             let r = call("terminal.kill", to(&p))?;
@@ -660,7 +679,7 @@ fn run(cmd: Option<Cmd>, json: bool, asked: bool) -> Result<Option<Out>, RpcErro
 
 /// Keep inspection and conditional pause on one existing connection. Never
 /// start a replacement core or retry against a different authority generation.
-fn control(paths: &Paths, terminal: &str, pause: bool) -> Result<Out, RpcError> {
+fn control(paths: &Paths, terminal: &str, pause: bool, recovery: RecoveryArgs) -> Result<Out, RpcError> {
     if crate::terminals::parse_id(terminal).is_none() {
         return Err(RpcError::new(
             "usage",
@@ -671,7 +690,24 @@ fn control(paths: &Paths, terminal: &str, pause: bool) -> Result<Out, RpcError> 
     let stream = client::require_existing(paths)?;
     let request = |params| client::call(&stream, "terminal.control", params);
     let mut r = request(json!({"terminal": terminal, "op": "inspect"}))?;
-    if pause && r["mode"] == "controller" {
+    if let Some(target) = recovery.recover {
+        if r["mode"] != "draining"
+            || r["active"]["request_id"] != target
+            || r["authority"].as_str() != recovery.authority.as_deref()
+        {
+            return Err(RpcError::new(
+                "control_stale",
+                "recovery does not match the draining terminal and issued offer",
+                "inspect the owning core again and verify receiver retirement and all possible late effects",
+            ));
+        }
+        r = request(json!({
+            "terminal": terminal, "op": "recover", "if_state": recovery.authority,
+            "request_id": crate::platform::random_hex(), "target": target,
+            "confirm_receiver_retired": recovery.confirm_receiver_retired,
+            "confirm_no_pending_effects": recovery.confirm_no_pending_effects
+        }))?;
+    } else if pause && r["mode"] == "controller" {
         let state = r["authority"]
             .as_str()
             .filter(|s| !s.is_empty())
@@ -685,11 +721,21 @@ fn control(paths: &Paths, terminal: &str, pause: bool) -> Result<Out, RpcError> 
     let notice = match mode {
         "unmanaged" => "No input controller is enrolled.",
         "controller" => "Viewer input is disabled. Use --pause to request human control.",
-        "draining" => "An issued operation is unresolved. Do not type until reconciliation confirms human mode.",
+        "draining" => {
+            "Do not type. Reconcile the issued operation. Use --recover only after retiring the receiver and ruling out all pending effects."
+        }
+        "human_only" => {
+            "Delivery remains unknown. Automation is permanently disabled here. Reattach and verify the session before typing."
+        }
         "human" => "Reattach and verify the live session and current prompt before typing.",
         _ => return Err(RpcError::internal("unknown input control mode")),
     };
-    let human = format!("{terminal} · {mode} · {notice}");
+    let mut human = format!("{terminal} · {mode} · {notice}");
+    if mode == "draining"
+        && let (Some(offer), Some(authority)) = (r["active"]["request_id"].as_str(), r["authority"].as_str())
+    {
+        human.push_str(&format!("\nIssued offer {offer}\nAuthority {authority}"));
+    }
     r["notice"] = notice.into();
     Ok(Out { json: r, human })
 }

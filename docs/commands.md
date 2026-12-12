@@ -19,6 +19,7 @@ Terminals
                               --table prints a table even when piped
   get <t>                     show one terminal
   control <tN> [--pause]      inspect local input authority or request human control
+                              see control --help for permanent human-only recovery
   attach [t]                  put this terminal on it (ctrl+\ detaches)
   read <t>                    print its screen and history
   kill <t>                    end its program
@@ -114,9 +115,13 @@ Arguments:
   <TERMINAL>  Exact local terminal ID, such as t7
 
 Options:
-      --json   JSON output even in a terminal
-      --pause  Request human input control. An issued operation may still need reconciliation
-  -h, --help   Print help
+      --json                        JSON output even in a terminal
+      --pause                       Request human input control. An issued operation may still need reconciliation
+      --recover <OFFER_ID>          Permanently disable automation for this terminal while leaving the delivery outcome unknown
+      --authority <STAMP>           Exact authority from a separate inspection of the draining terminal
+      --confirm-receiver-retired    Confirm the receiver cannot restart or deliver this operation
+      --confirm-no-pending-effects  Confirm no pending or delayed effect can still occur
+  -h, --help                        Print help
 ```
 
 ## hc events

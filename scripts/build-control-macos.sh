@@ -7,7 +7,7 @@ test "$(rustc --version | cut -d' ' -f2)" = 1.94.1
 test "$("${ZIG:-zig}" version)" = 0.16.0
 test "$(git rev-parse HEAD:vendor/ghostty)" = "$(git -C vendor/ghostty rev-parse HEAD)"
 test -z "$(git status --porcelain --untracked-files=no)"
-export HC_CONTROL_PIN=input-control-v1-rc1 MACOSX_DEPLOYMENT_TARGET=14.0
+export HC_CONTROL_PIN=input-control-v1-rc2 MACOSX_DEPLOYMENT_TARGET=14.0
 # Avoid misaligned LINKEDIT in stripped host proc macros on newer macOS SDKs.
 export CARGO_PROFILE_RELEASE_STRIP=none CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_STRIP=none
 export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"

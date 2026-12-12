@@ -64,6 +64,9 @@ path. The operator can run `hc control t1 --pause` on the owner.
 Wait for human mode and reattach before typing. Draining means a receiver
 may have the operation and its outcome needs reconciliation. A grant or
 an issued receipt alone establishes no application acceptance. Keep monitoring.
+Never invoke recovery on the operator's behalf. Only a human who has retired
+the receiver and ruled out every pending effect may choose permanent
+`human_only` recovery. Delivery remains unknown. Do not retry or rearm.
 
 ## Talk, wait, and collect results
 

@@ -17,19 +17,41 @@ Verify the owning server's ID, generation, `hello.features` entry `input_control
 | unmanaged | Unchanged | Inspect or enroll |
 | human | Direct, unmodified viewer input | No programmatic typing. A verified operator may explicitly grant control. |
 | controller | Existing and new interactive streams become observers. Output continues. Input is dropped without acknowledgment. | One pending or issued application operation at a time. Pause can revoke even during claim. |
-| draining | Observation only | Authority revoked. Confirm the issued operation's disposition before releasing input. |
+| draining | Observation only | Authority revoked. Reconcile the issued operation or use the exceptional recovery procedure below. |
+| human_only | Only fresh viewer attachments may type. | Permanent for this terminal. Delivery remains unknown, all further automation is denied and the record is retained. |
 
-On the owning machine, `hc control t1` inspects an existing Core. `hc control t1 --pause` revokes through the same socket. Both support `--json`. No key is needed for a direct operator to pause. Check the returned mode and active receipt. A zero CLI exit status can accompany draining. **Wait for human mode before typing.** The owner retires previously restricted channels with CLOSE reason `input_authority_changed`. Only a fresh interactive attach regains input. Explicit observers continue. Clear any viewer-side composition or pending paste first. A relay's resumed interactive attachment is refused on protected terminals so that stale frames cannot cross the boundary.
+On the owning machine, `hc control t1` inspects an existing Core. `hc control t1 --pause` revokes through the same socket. Both support `--json`. No key is needed for a direct operator to pause. Check the returned mode and active receipt. A zero CLI exit status can accompany draining. **Wait for a confirmed human or human_only mode and a fresh attachment before typing.** The owner retires previously restricted channels with CLOSE reason `input_authority_changed`. Only a fresh interactive attach regains input. Explicit observers continue. Clear any viewer-side composition or pending paste first. A relay's resumed interactive attachment is refused on protected terminals so that stale frames cannot cross the boundary.
 
 Throughout protection, ordinary send (including force), keys, key-based interruption, automatic notes and scroll-driven history capture cannot write. Screen and status observation remain available. Killing is refused while the viewer is fenced. Ordinary human-mode pane closure can still terminate a process. Keep lifecycle privileges away from automation.
 
+## Human recovery after receiver failure
+
+First use `hc control t1 --pause` on the owning machine. It works without a hub. If the mode is `draining`, the receiver may already hold a request. Keep monitoring. Prefer a verified receiver finish or independent reconciliation. **An expired deadline, silence, a disconnected hub, a missing process or an empty editor cannot authorize release.**
+
+If the historical outcome cannot be established, a human operator can permanently retire automation for this terminal. Use this path only when both facts are independently established.
+
+1. The receiver has been retired and cannot return with the old request. Include independent restart and recovery mechanisms.
+2. No queued, buffered or delayed effect can still occur, including one already passed to the application. Clear any pending viewer composition, paste or transfer. If either condition is uncertain, keep the fence.
+
+Require `input_control_recovery_v1` in the owning server's hello features. Verify the exact Core, terminal, process and conversation. Inspect with `hc control t1 --json` and confirm `mode` is `draining`. Use the returned `active.request_id` (issued offer) and post-pause `authority` together. For example, with the verified values assigned to the two shell variables, the operator can deliberately request recovery.
+
+```sh
+hc control t1 --recover "$OFFER_ID" --authority "$AUTHORITY" --confirm-receiver-retired --confirm-no-pending-effects
+```
+
+The two confirmations are operator attestations. Core cannot independently see the application's pending work. The trust boundary is the owning account's direct plain connection, including a trusted operator using SSH. The flags do not authenticate a physical human. Never give automation this recovery path. A stale stamp, changed target or resolved request needs a new inspection. Never substitute a fresh stamp automatically.
+
+Verify `human_only`, the matching `recovery.target`, and `recovery.outcome` equal to `delivery_unknown`. Reattach, verify what happened and check the current prompt before typing. No text, interrupt or permission response is sent by recovery. Prior offer and claim receipts remain `issued` as historical observations. The separate recovery record retains the authority stamp, time and recovery request ID. A late finish, reconcile, resume or new offer is refused, including after restart. Exact request replays can only read old receipts. The unresolved record is excluded from automatic pruning and explicit terminal removal.
+
+Core keeps viewer input fenced during a pause or settlement that would release input and during recovery until the registry write is confirmed. If the save fails, correct the storage problem and inspect again. A successful read of the same saved generation can complete a pending release. Never infer safety from the absence of a reply.
+
 ## terminal.control
 
-Supply `terminal` as an exact local address, such as `t1`, and `op`. Mutations also require `request_id` (8–96 ASCII letters, digits or `._:-`) and `if_state` from the latest inspection's `state`. For pause prefer the separate `authority` stamp, which survives progress and claim changes within the grant. All changes except pause require the operator key, with take and finish reserved for the application key.
+Supply `terminal` as an exact local address, such as `t1`, and `op`. Mutations also require `request_id` (8–96 ASCII letters, digits or `._:-`) and `if_state` from the latest inspection's `state`. For pause prefer the separate `authority` stamp, which survives progress and claim changes within the grant. Recovery requires the exact post-pause `authority` as `if_state`. All changes except pause and recovery require the operator key, with take and finish reserved for the application key.
 
 | op | Additional fields | Semantics |
 |---|---|---|
-| inspect | optional target | Return current mode, stamps, build, receiver configuration and active operation. Look up a historical receipt by target. |
+| inspect | optional target | Return current mode, stamps, build, receiver configuration and active operation. Look up a historical receipt by target. Read the separate recovery record, if present. |
 | enroll | key, optional receiver_hash | Protect the live terminal in place. |
 | resume | key, context | Grant after explicit delegation and independent context reconciliation. Context is the caller's SHA-256 over the exact application binding and current intent. A known draft or reported block vetoes the grant. |
 | offer | key, context, kind, turn, expires_ms, text or intent | Use the current grant. A prompt needs nonempty text up to 32 KiB. An interrupt carries only the digest of a verified explicit instruction as intent. The application turn is opaque. The absolute deadline must be within 60 seconds. |
@@ -38,12 +60,13 @@ Supply `terminal` as an exact local address, such as `t1`, and `op`. Mutations a
 | pause | no key | Revoke the grant, cancel unissued work, hold human input while an issue is unresolved. |
 | finish | receiver key, target, outcome, proof | Report verified application acceptance, refusal without effect or actual targeted abort. A completed handoff consumes the context. The controller stays active with needs_context until explicitly rearmed or paused. |
 | reconcile | operator key, target, outcome, proof | Only while draining, after independently proving the final disposition and ruling out any late effect. |
+| recover | target, confirm_receiver_retired=true, confirm_no_pending_effects=true | Direct operator only, with no key or assertion of success. Requires a live draining terminal and permanently disables automation while preserving unknown delivery. |
 
 The three final evidence outcomes are `accepted` (prompt), `aborted` (interrupt) and `refused` (either). Proof is a SHA-256 reference to private evidence. Core records the caller's attestation. It cannot verify an application's internal state, interpret a turn ID, certify consent, or infer success from a call return. Require a receiver that performs the final compare and applies the effect as one operation. Bind the program incarnation, conversation, effective permissions, main turn, input revision and deadline. Reject pending human work, dialogs and ambiguous child effects. No key strokes or fallback injection are provided.
 
 An exact request replay returns the current mode and stored receipt without another effect or payload. Changed reuse conflicts. Look up the **offer ID** for its latest outcome, separately from request history. A take reserves `issued` before transmission. A concurrent veto while the payload is still local can yield `withheld`. A lost response, failed save or disconnect can leave an unresolved issue. Never retry with a new ID. Stale results require fresh inspection. Successful cancellation is durable. An unknown key alone proves nothing.
 
-The private registry retains key hashes, offer metadata, request digests and receipts. Prompt bodies exist only in memory. History is bounded to 4,096 regular entries per retained terminal with room for revocation and settlement. Do not purge unresolved records. Archive settled history before removal. Network disconnects preserve the current mode. Restart, program loss or holder link failure revokes the grant, cancels unissued work and preserves any unresolved issue as draining. Old stamps expire. Verify program continuity before granting again. Never run a stock or older writer on protected state.
+The private registry retains key hashes, offer metadata, request digests and receipts. Prompt bodies exist only in memory. History is bounded to 4,096 regular entries per retained terminal with room for revocation and settlement. Do not purge unresolved records. Archive settled history before removal. Network disconnects preserve the current mode. Restart, program loss or holder link failure revokes the grant, cancels unissued work and preserves any unresolved issue as draining unless the terminal is already permanently human_only. Old stamps expire. Verify program continuity before granting again. Never run a stock or older writer on protected state.
 
 ## Maintenance
 

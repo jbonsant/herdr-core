@@ -18,6 +18,7 @@ pub enum ControlOp {
     Take,
     Finish,
     Reconcile,
+    Recover,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -52,6 +53,12 @@ pub struct ControlParams {
     outcome: Option<String>,
     /// SHA-256 reference to evidence held by the trusted caller.
     proof: Option<String>,
+    /// Recovery only. The local operator confirms the receiver is permanently retired.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    confirm_receiver_retired: Option<bool>,
+    /// Recovery only. No pending or delayed effect can still occur.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    confirm_no_pending_effects: Option<bool>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -83,6 +90,16 @@ pub struct Delivery {
     expires_ms: u64,
 }
 
+/// Permanent local attestation. No assertion about whether delivery previously happened.
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
+pub struct Recovery {
+    request_id: String,
+    target: String,
+    authority: String,
+    confirmed_ms: u64,
+    outcome: String,
+}
+
 #[derive(Serialize, JsonSchema)]
 pub struct ControlResult {
     /// Current authority, even when a historical receipt was requested.
@@ -97,6 +114,9 @@ pub struct ControlResult {
     /// Custom build identifier. Ordinary version negotiation stays upstream-compatible.
     build: String,
     active: Option<ControlReceipt>,
+    /// Present only after permanent human-only recovery. Earlier receipts remain intact.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recovery: Option<Recovery>,
     receipt: Option<ControlReceipt>,
     replayed: bool,
     /// Only on the first successful take. Never returned by inspection or replay.
@@ -135,7 +155,13 @@ pub(crate) struct Control {
     controller: bool,
     #[serde(skip)]
     context: Option<String>,
+    // The original issued ticket remains on disk even in human-only mode.
     active: Option<Ticket>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recovery: Option<Recovery>,
+    // Human input is still fenced until a caller witnesses a successful registry flush.
+    #[serde(skip)]
+    releasing: bool,
     history: BTreeMap<String, Entry>,
 }
 
@@ -171,6 +197,8 @@ impl Control {
             controller: false,
             context: None,
             active: None,
+            recovery: None,
+            releasing: false,
             history: BTreeMap::new(),
         })
     }
@@ -185,13 +213,18 @@ impl Control {
         Ok(())
     }
     pub(crate) fn observing(&self) -> bool {
-        self.controller || self.active.is_some()
+        self.controller || self.releasing || (self.active.is_some() && self.recovery.is_none())
+    }
+    pub(crate) fn retain_evidence(&self) -> bool {
+        self.observing() || self.recovery.is_some()
     }
     fn mode(&self) -> &'static str {
         if self.controller {
             "controller"
-        } else if self.active.is_some() {
+        } else if self.observing() {
             "draining"
+        } else if self.recovery.is_some() {
+            "human_only"
         } else {
             "human"
         }
@@ -216,7 +249,7 @@ impl Control {
     fn verify(&self, p: &ControlParams) -> Result<(), RpcError> {
         let expected = match p.op {
             ControlOp::Take | ControlOp::Finish => self.receiver.as_ref().ok_or_else(restricted)?,
-            ControlOp::Pause => return Ok(()),
+            ControlOp::Pause | ControlOp::Recover => return Ok(()),
             _ => &self.owner,
         };
         if !p.key.as_deref().is_some_and(|k| hex(k) && &hash(k) == expected) {
@@ -242,6 +275,17 @@ impl State {
 }
 
 impl Core {
+    // On storage failure keep both current and newly attached viewers read-only.
+    // A later inspection of the same durable generation can complete the release.
+    fn release_flushed(&self, st: &mut State, id: u32, revision: Option<u64>) {
+        if let Some(c) = st.reg.controls.get_mut(&id)
+            && Some(c.generation) == revision
+            && std::mem::take(&mut c.releasing)
+        {
+            self.control_viewers(st, id);
+        }
+    }
+
     pub(crate) fn revoke_holder(&self, st: &mut State, instance: &str) {
         let ids: Vec<_> = st
             .reg
@@ -300,7 +344,8 @@ fn result(
         needs_context: c.is_some_and(|c| c.controller && c.context.is_none()),
         build: option_env!("HC_CONTROL_PIN").unwrap_or("input-control-v1-dev").into(),
         receiver_configured: c.is_some_and(|c| c.receiver.is_some()),
-        active: c.and_then(|c| c.active.as_ref()).and_then(|a| lookup(&a.id)),
+        active: c.filter(|c| c.recovery.is_none()).and_then(|c| c.active.as_ref()).and_then(|a| lookup(&a.id)),
+        recovery: c.and_then(|c| c.recovery.clone()),
         receipt: request.and_then(lookup),
         replayed,
         delivery,
@@ -360,6 +405,7 @@ pub(super) async fn terminal_control(core: Ctx<'_>, p: ControlParams) -> Result<
                 revision = latest;
                 continue;
             }
+            core.release_flushed(&mut st, id, revision);
             return Ok(result(core, &st, id, request, reply.replayed, None));
         };
         if stamp(core, &st, id, false) == reply.state
@@ -372,6 +418,7 @@ pub(super) async fn terminal_control(core: Ctx<'_>, p: ControlParams) -> Result<
             return Ok(reply);
         }
         if let Some(c) = st.reg.controls.get_mut(&id)
+            && c.recovery.is_none()
             && c.active.as_ref().is_some_and(|a| a.id == d.id && a.issued)
         {
             c.settle("withheld", None);
@@ -380,14 +427,14 @@ pub(super) async fn terminal_control(core: Ctx<'_>, p: ControlParams) -> Result<
             }
             c.context = None;
             c.generation = c.generation.saturating_add(1);
-            if !c.observing() {
-                core.control_viewers(&mut st, id);
-            }
+            revision = Some(c.generation);
+            c.releasing = !c.controller;
             core.save(&st);
         }
         break;
     }
     core.flush_saved().await?;
+    core.release_flushed(&mut core.lock(), id, revision);
     Err(stale())
 }
 
@@ -401,9 +448,19 @@ fn mutate(core: &Core, st: &mut State, id: u32, p: ControlParams) -> Result<Cont
         }
         return Ok(result(core, st, id, Some(request), true, None));
     }
-    if p.if_state.as_deref() != Some(&stamp(core, st, id, false))
-        && !(p.op == Pause && p.if_state.as_deref() == Some(&stamp(core, st, id, true)))
-    {
+    if st.reg.controls.get(&id).is_some_and(|c| c.recovery.is_some() || c.releasing) {
+        return Err(restricted());
+    }
+    if p.op != Recover && (p.confirm_receiver_retired.is_some() || p.confirm_no_pending_effects.is_some()) {
+        return Err(invalid());
+    }
+    let matches = |authority| p.if_state.as_deref() == Some(&stamp(core, st, id, authority));
+    let current = match p.op {
+        Recover => matches(true),
+        Pause => matches(true) || matches(false),
+        _ => matches(false),
+    };
+    if !current {
         return Err(stale());
     }
     let t = &st.reg.terminals[&id];
@@ -438,7 +495,7 @@ fn mutate(core: &Core, st: &mut State, id: u32, p: ControlParams) -> Result<Cont
     let c = st.reg.controls.get_mut(&id).ok_or_else(restricted)?;
     c.verify(&p)?;
     // Never evict tombstones to admit another operation. Leave room to return control.
-    if c.history.len() >= 4096 && !matches!(p.op, Pause | Cancel | Finish | Reconcile) {
+    if c.history.len() >= 4096 && !matches!(p.op, Pause | Cancel | Finish | Reconcile | Recover) {
         return Err(RpcError::new("control_full", "control history full", "pause and retain evidence"));
     }
     let outcome = match p.op {
@@ -545,6 +602,38 @@ fn mutate(core: &Core, st: &mut State, id: u32, p: ControlParams) -> Result<Cont
             c.history.get_mut(&a.id).unwrap().receipt.outcome = "issued".into();
             "issued"
         }
+        Recover => {
+            // Never infer safety from elapsed time. A direct operator must first
+            // revoke, then attest retirement against this exact issued operation.
+            if c.controller || !c.current(&p)?.issued || busy {
+                return Err(restricted());
+            }
+            if p.confirm_receiver_retired != Some(true)
+                || p.confirm_no_pending_effects != Some(true)
+                || p.key.is_some()
+                || p.receiver_hash.is_some()
+                || p.context.is_some()
+                || p.kind.is_some()
+                || p.intent.is_some()
+                || p.turn.is_some()
+                || p.text.is_some()
+                || p.expires_ms.is_some()
+                || p.outcome.is_some()
+                || p.proof.is_some()
+            {
+                return Err(invalid());
+            }
+            c.revoke();
+            c.receiver = None;
+            c.recovery = Some(Recovery {
+                request_id: request.into(),
+                target: p.target.ok_or_else(invalid)?,
+                authority: p.if_state.ok_or_else(invalid)?,
+                confirmed_ms: now_ms(),
+                outcome: "delivery_unknown".into(),
+            });
+            "delivery_unknown"
+        }
         Finish | Reconcile => {
             let a = c.current(&p)?;
             if !a.issued || p.op == Reconcile && c.controller {
@@ -570,7 +659,9 @@ fn mutate(core: &Core, st: &mut State, id: u32, p: ControlParams) -> Result<Cont
         proof: if matches!(p.op, Finish | Reconcile) { p.proof } else { None },
     };
     c.history.insert(request.into(), Entry { digest, receipt });
-    if st.observing(id) != was_observing {
+    if was_observing && !c.observing() {
+        c.releasing = true;
+    } else if !was_observing && c.observing() {
         core.control_viewers(st, id);
     }
     core.save(st);

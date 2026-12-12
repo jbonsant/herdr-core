@@ -9,6 +9,7 @@ Terminals
                               --table prints a table even when piped
   get <t>                     show one terminal
   control <tN> [--pause]      inspect local input authority or request human control
+                              see control --help for permanent human-only recovery
   attach [t]                  put this terminal on it (ctrl+\ detaches)
   read <t>                    print its screen and history
   kill <t>                    end its program

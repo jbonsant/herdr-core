@@ -294,3 +294,158 @@ fn takeover_stamp_survives_progress_and_claim_but_never_another_grant() {
     assert!(ctrl(&s, old)["error"].is_object());
     assert_eq!(view(&s)["mode"], "controller");
 }
+
+fn recover(stamp: &Value) -> Value {
+    json!({"terminal":"t1","op":"recover","request_id":"local-recovery","target":"offer-001",
+           "if_state":stamp, "confirm_receiver_retired":true,"confirm_no_pending_effects":true})
+}
+
+#[test]
+fn local_recovery_is_permanent_and_audited_even_after_restart() {
+    let s = fixture();
+    guard(&s, true);
+    grant(&s);
+    let offered = offer(&s);
+    ok(&s, offered.clone());
+    let claim = take(&s);
+    ok(&s, claim.clone());
+    assert!(ctrl(&s, recover(&view(&s)["authority"]))["error"].is_object());
+    let paused = pause(&s);
+    let original = recover(&paused["authority"]);
+    for (field, value) in [
+        ("target", json!("offer-002")),
+        ("confirm_receiver_retired", json!(false)),
+        ("confirm_no_pending_effects", Value::Null),
+        ("if_state", paused["state"].clone()),
+        ("outcome", json!("accepted")),
+        ("key", json!(receiver())),
+    ] {
+        let mut invalid = original.clone();
+        invalid[field] = value;
+        assert!(ctrl(&s, invalid)["error"].is_object(), "{field}");
+    }
+    let mut framed = common::framed::Framed::open(&s);
+    assert!(framed.call("terminal.control", original.clone())["error"].is_object());
+    let pid = get(&s, "t1")["pid"].clone();
+    s.json(&["server", "restart"]);
+    assert!(ctrl(&s, original)["error"].is_object());
+    assert_eq!(view(&s)["mode"], "draining");
+    let p = recover(&view(&s)["authority"]);
+    let first = ok(&s, p.clone());
+    assert_eq!(first["mode"], "human_only");
+    assert_eq!(first["recovery"]["request_id"], "local-recovery");
+    assert!(first["recovery"]["confirmed_ms"].is_number());
+    assert!(first["active"].is_null());
+    assert_eq!(first["receipt"]["outcome"], "delivery_unknown");
+    assert_eq!(ok(&s, p.clone())["replayed"], true);
+    s.json(&["server", "restart"]);
+    let v = view(&s);
+    assert_eq!(v["mode"], "human_only");
+    assert_eq!(v["recovery"], first["recovery"]);
+    assert_eq!(get(&s, "t1")["pid"], pid);
+    assert_eq!(ok(&s, p)["receipt"], first["receipt"]);
+    for old in [offered, claim] {
+        let historical = ok(&s, old);
+        assert_eq!(historical["receipt"]["outcome"], "issued");
+        assert_eq!(historical["mode"], "human_only");
+        assert!(historical.get("delivery").is_none());
+    }
+    for op in ["pause", "resume", "offer", "take", "cancel", "finish", "reconcile", "enroll"] {
+        let k = if matches!(op, "finish" | "take") { receiver() } else { key() };
+        let denied = ctrl(
+            &s,
+            json!({"op":op,"terminal":"t1","request_id":format!("late-{op}"),"key":k,
+            "target":"offer-001","if_state":v["state"],"context":context(),"outcome":"refused","proof":"d".repeat(64)}),
+        );
+        assert_eq!(denied["error"]["data"]["kind"], "input_restricted", "{op}: {denied}");
+    }
+    assert_eq!(s.err(&["send", "t1", "late"]).1["error"]["kind"], "input_restricted");
+    touch(&s, "block");
+    touch(&s, "done");
+    wait_until("program finished", || get(&s, "t1")["state"] == "finished");
+    assert_eq!(s.err(&["rm", "t1"]).1["error"]["kind"], "input_restricted");
+    assert_eq!(view(&s)["recovery"], first["recovery"]);
+}
+
+#[test]
+fn human_input_waits_for_durable_pause_or_recovery_and_a_fresh_attachment() {
+    use common::framed::Viewer;
+    for issued in [false, true] {
+        let s = Session::new();
+        let body = format!(
+            "stty raw -echo; r state=idle; printf ready; exec dd bs=1 of='{}/keys' 2>/dev/null",
+            s.root.display()
+        );
+        run(&s, &["sh", "-c", &script(&s, &body)]);
+        wait_until("ready", || text(&s, "t1").contains("ready"));
+        guard(&s, true);
+        let granted = grant(&s);
+        let op = if issued {
+            ok(&s, offer(&s));
+            ok(&s, take(&s));
+            recover(&pause(&s)["authority"])
+        } else {
+            json!({"op":"pause","terminal":"t1","request_id":"local-001","if_state":granted["authority"]})
+        };
+        let tmp = s.root.join("state/herdr-core/test/terminals.tmp");
+        std::fs::create_dir(&tmp).unwrap();
+        let failed = ctrl(&s, op);
+        assert_eq!(failed["error"]["data"]["kind"], "unavailable", "{failed}");
+        let mut stale = Viewer::attach(&s, "t1", 80, 24, json!({}));
+        stale.shows("ready");
+        stale.typed(b"premature");
+        stale.conn.call("terminal.get", json!({"terminal":"t1"}));
+        std::fs::remove_dir(&tmp).unwrap();
+        let expected = if issued { "human_only" } else { "human" };
+        wait_until("durable release", || {
+            ctrl(&s, json!({"op":"inspect","terminal":"t1"}))["result"]["mode"] == expected
+        });
+        stale.until("retired", |v| v.closed.is_some());
+        stale.typed(b"late");
+        stale.conn.call("terminal.get", json!({"terminal":"t1"}));
+        let mut fresh = Viewer::attach(&s, "t1", 80, 24, json!({}));
+        fresh.typed(b"owner");
+        let path = s.root.join("keys");
+        wait_until("fresh bytes", || std::fs::read(&path).unwrap_or_default().ends_with(b"owner"));
+        assert_eq!(std::fs::read(&path).unwrap(), b"owner");
+    }
+}
+
+#[test]
+fn recovery_racing_receiver_finish_has_one_durable_disposition() {
+    let s = fixture();
+    guard(&s, true);
+    grant(&s);
+    ok(&s, offer(&s));
+    ok(&s, take(&s));
+    let paused = pause(&s);
+    let recovery = recover(&paused["authority"]);
+    let finish = json!({"terminal":"t1","op":"finish","key":receiver(),"request_id":"finish-01",
+        "target":"offer-001","if_state":paused["state"],"proof":"d".repeat(64),"outcome":"accepted"});
+    let barrier = std::sync::Barrier::new(2);
+    let (recovered, finished) = std::thread::scope(|scope| {
+        let worker = scope.spawn(|| {
+            barrier.wait();
+            ctrl(&s, finish.clone())
+        });
+        barrier.wait();
+        (ctrl(&s, recovery.clone()), worker.join().unwrap())
+    });
+    let unknown = recovered["result"].is_object();
+    assert_ne!(unknown, finished["result"].is_object(), "{recovered} / {finished}");
+    s.json(&["server", "restart"]);
+    let latest = ok(&s, json!({"terminal":"t1","op":"inspect","target":"offer-001"}));
+    let (winner, loser) = if unknown {
+        assert_eq!(latest["mode"], "human_only");
+        assert_eq!(latest["recovery"]["outcome"], "delivery_unknown");
+        assert_eq!(latest["receipt"]["outcome"], "issued");
+        (recovery, finish)
+    } else {
+        assert_eq!(latest["mode"], "human");
+        assert!(latest.get("recovery").is_none());
+        assert_eq!(latest["receipt"]["outcome"], "accepted");
+        (finish, recovery)
+    };
+    assert_eq!(ok(&s, winner)["replayed"], true);
+    assert!(ctrl(&s, loser)["error"].is_object());
+}
