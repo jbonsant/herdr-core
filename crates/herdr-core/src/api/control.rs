@@ -561,6 +561,11 @@ fn mutate(core: &Core, st: &mut State, id: u32, p: ControlParams) -> Result<Cont
         Inspect => unreachable!(),
         Enroll => "enrolled",
         Resume => {
+            // During startup the user may already see a dialog before the
+            // first status report. Keep the interactive channel open.
+            if p.guarded == Some(true) && (nested || !matches!(status, Some("idle" | "done" | "working"))) {
+                return Err(restricted());
+            }
             if c.active.is_some() || (c.context.is_some() && !drifted) || busy || draft || status == Some("blocked") {
                 return Err(restricted());
             }

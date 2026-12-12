@@ -640,3 +640,17 @@ fn guarded_repeated_status_consumes_the_sample_until_deliberate_rearm() {
     ok(&s, offer(&s));
     assert_eq!(ok(&s, take(&s))["delivery"]["id"], "offer-001");
 }
+
+#[test]
+fn guarded_grant_needs_a_positive_status_before_fencing_a_starting_terminal() {
+    let s = Session::new();
+    run(&s, &["sh", "-c", &script(&s, "printf ready; w done")]);
+    wait_until("ready", || text(&s, "t1").contains("ready"));
+    guard(&s, true);
+    let request = json!({"op":"resume","terminal":"t1","key":key(),"if_state":view(&s)["state"],
+        "context":context(),"guarded":true,"request_id":"strict-01"});
+    assert_eq!(ctrl(&s, request)["error"]["data"]["kind"], "input_restricted");
+    assert_eq!(view(&s)["mode"], "human");
+    assert_eq!(grant(&s)["mode"], "controller");
+    assert_eq!(pause(&s)["mode"], "human");
+}
