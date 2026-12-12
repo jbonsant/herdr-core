@@ -26,6 +26,7 @@ pub const FEATURES: &[&str] = &[
     "put_chunks",
     "input_control_v1",
     "input_control_recovery_v1",
+    "input_control_guarded_v1",
 ];
 pub const FINISHED_LINES: usize = 1000;
 /// Terminal identity variables replaced by the core's defaults unless explicitly overridden.

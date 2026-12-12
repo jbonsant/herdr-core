@@ -332,6 +332,18 @@ impl Core {
 
     pub fn viewer_input(&self, conn: &Arc<Conn>, channel: u32, bytes: &[u8], automatic: bool) {
         let mut st = self.lock();
+        // A blocked typing attempt invalidates a guarded grant. Do not forward it,
+        // change the editor estimate, or count explicit observers and VT replies.
+        if !automatic
+            && !bytes.is_empty()
+            && let Some((id, v)) = Self::viewer(&mut st, conn, channel)
+            && v.restricted
+            && st.guarded(id)
+        {
+            let gate = st.gates.entry(id).or_default();
+            gate.revision = gate.revision.wrapping_add(1);
+            return;
+        }
         let id = if automatic {
             Self::viewer(&mut st, conn, channel).filter(|(_, v)| !v.observe).map(|(id, _)| id)
         } else {

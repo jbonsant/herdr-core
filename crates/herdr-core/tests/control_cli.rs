@@ -137,3 +137,23 @@ fn recovery_requires_the_post_pause_authority_target_and_both_confirmations() {
     assert!(r.get("delivery").is_none());
     assert_eq!(s.json(&["control", "t1", "--pause"])["mode"], "human_only");
 }
+
+#[test]
+fn guarded_capability_is_negotiated_and_receipt_capacity_is_visible() {
+    let s = controlled();
+    let hello = s.connect().call(1, "hello", json!({}));
+    assert!(hello["result"]["features"].as_array().unwrap().contains(&json!("input_control_guarded_v1")));
+    let r = s.json(&["control", "t1"]);
+    assert_eq!(r["guarded"], false);
+    assert_eq!(r["receipt_capacity"], 4096);
+    assert_eq!(r["receipts_remaining"], 4094);
+    let paused = s.json(&["control", "t1", "--pause"]);
+    assert_eq!(paused["receipts_remaining"], 4093);
+    let resumed = mutate(
+        &s,
+        json!({"op":"resume","request_id":"resume-02","key":"a".repeat(64),"context":"c".repeat(64),"guarded":true}),
+    );
+    assert_eq!(resumed["guarded"], true);
+    assert_eq!(s.json(&["control", "t1"])["guarded"], true);
+    assert_eq!(s.json(&["control", "t1", "--pause"])["guarded"], false);
+}

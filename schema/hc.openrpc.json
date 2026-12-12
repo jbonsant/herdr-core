@@ -103,6 +103,10 @@
             ],
             "description": "Only on the first successful take. Never returned by inspection or replay."
           },
+          "guarded": {
+            "description": "The current controller opted into binding at resume. Check needs_context before offering.",
+            "type": "boolean"
+          },
           "mode": {
             "description": "Current authority, even when a historical receipt was requested.",
             "type": "string"
@@ -120,6 +124,18 @@
                 "type": "null"
               }
             ]
+          },
+          "receipt_capacity": {
+            "description": "Regular receipt limit per retained terminal, excluding emergency settlement capacity.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "receipts_remaining": {
+            "description": "Regular slots remaining. A prior cancellation may require two slots.",
+            "format": "uint",
+            "minimum": 0,
+            "type": "integer"
           },
           "receiver_configured": {
             "description": "A credential is provisioned. The receiver still has to qualify each operation.",
@@ -148,6 +164,9 @@
           "state",
           "receiver_configured",
           "needs_context",
+          "guarded",
+          "receipt_capacity",
+          "receipts_remaining",
           "authority",
           "build",
           "replayed"
@@ -2140,6 +2159,18 @@
             "minimum": 0,
             "type": [
               "integer",
+              "null"
+            ]
+          }
+        },
+        {
+          "description": "Resume only. Bind offer and take to the same observed program, turn and input revision.",
+          "name": "guarded",
+          "required": false,
+          "schema": {
+            "description": "Resume only. Bind offer and take to the same observed program, turn and input revision.",
+            "type": [
+              "boolean",
               "null"
             ]
           }

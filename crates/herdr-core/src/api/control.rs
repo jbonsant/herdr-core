@@ -6,6 +6,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+const RECEIPT_CAPACITY: usize = 4096;
+
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ControlOp {
@@ -37,6 +39,9 @@ pub struct ControlParams {
     receiver_hash: Option<String>,
     /// Reconciled context digest, lowercase SHA-256.
     context: Option<String>,
+    /// Resume only. Bind offer and take to the same observed program, turn and input revision.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    guarded: Option<bool>,
     /// Offer ID for cancellation, receipt inspection, take or settlement.
     target: Option<String>,
     /// prompt or interrupt. Interrupts never send a key.
@@ -109,6 +114,12 @@ pub struct ControlResult {
     receiver_configured: bool,
     /// Controller retains the viewer fence but needs new context.
     needs_context: bool,
+    /// The current controller opted into binding at resume. Check needs_context before offering.
+    guarded: bool,
+    /// Regular receipt limit per retained terminal, excluding emergency settlement capacity.
+    receipt_capacity: usize,
+    /// Regular slots remaining. A prior cancellation may require two slots.
+    receipts_remaining: usize,
     /// Separate revoke stamp. Unaffected by progress reports.
     authority: String,
     /// Custom build identifier. Ordinary version negotiation stays upstream-compatible.
@@ -155,6 +166,9 @@ pub(crate) struct Control {
     controller: bool,
     #[serde(skip)]
     context: Option<String>,
+    // Excludes receipt bookkeeping so recording an offer does not invalidate its own grant.
+    #[serde(skip)]
+    guard: Option<String>,
     // The original issued ticket remains on disk even in human-only mode.
     active: Option<Ticket>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -196,6 +210,7 @@ impl Control {
             grant: 0,
             controller: false,
             context: None,
+            guard: None,
             active: None,
             recovery: None,
             releasing: false,
@@ -231,6 +246,9 @@ impl Control {
     }
     fn settle(&mut self, outcome: &str, proof: Option<String>) {
         let Some(ticket) = self.active.take() else { return };
+        if self.guard.is_some() {
+            self.context = None;
+        }
         let r = &mut self.history.get_mut(&ticket.id).expect("offer receipt").receipt;
         r.outcome = outcome.to_owned();
         r.proof = proof;
@@ -241,6 +259,7 @@ impl Control {
         self.grant = self.grant.saturating_add(1);
         self.controller = false;
         self.context = None;
+        self.guard = None;
         if self.active.as_ref().is_some_and(|p| !p.issued) {
             self.settle("cancelled", None);
         }
@@ -265,7 +284,36 @@ impl Control {
     }
 }
 
+// Capture only facts available to Core. The runtime still owns final admission.
+fn grant_sample(t: &Terminal, revision: u64) -> String {
+    hash(
+        serde_json::to_vec(&(
+            t.created_ms,
+            t.program_started_ms,
+            t.pid,
+            &t.holder,
+            &t.scope,
+            &t.foreground,
+            t.turn,
+            t.status_ms,
+            revision,
+        ))
+        .unwrap(),
+    )
+}
+
 impl State {
+    pub(crate) fn guarded(&self, id: u32) -> bool {
+        self.reg.controls.get(&id).is_some_and(|c| c.guard.is_some())
+    }
+
+    fn guard_changed(&self, id: u32) -> bool {
+        self.reg.controls.get(&id).and_then(|c| c.guard.as_ref()).is_some_and(|expected| {
+            let revision = self.gates.get(&id).map_or(0, |g| g.revision);
+            expected != &grant_sample(&self.reg.terminals[&id], revision)
+        })
+    }
+
     pub(crate) fn protected(&self, id: u32) -> bool {
         self.reg.controls.contains_key(&id)
     }
@@ -341,7 +389,10 @@ fn result(
         mode: c.map_or("unmanaged", Control::mode).into(),
         state: stamp(core, st, id, false),
         authority: stamp(core, st, id, true),
-        needs_context: c.is_some_and(|c| c.controller && c.context.is_none()),
+        needs_context: c.is_some_and(|c| c.controller && (c.context.is_none() || st.guard_changed(id))),
+        guarded: st.guarded(id),
+        receipt_capacity: RECEIPT_CAPACITY,
+        receipts_remaining: RECEIPT_CAPACITY.saturating_sub(c.map_or(0, |c| c.history.len())),
         build: option_env!("HC_CONTROL_PIN").unwrap_or("input-control-v1-dev").into(),
         receiver_configured: c.is_some_and(|c| c.receiver.is_some()),
         active: c.filter(|c| c.recovery.is_none()).and_then(|c| c.active.as_ref()).and_then(|a| lookup(&a.id)),
@@ -355,6 +406,9 @@ fn result(
 pub(super) async fn terminal_control(core: Ctx<'_>, p: ControlParams) -> Result<ControlResult, RpcError> {
     if core.conn.is_some() {
         return Err(restricted());
+    }
+    if p.guarded.is_some() && p.op != ControlOp::Resume {
+        return Err(invalid());
     }
     let id = parse_id(&p.terminal).ok_or_else(invalid)?;
     let (reply, mut revision) = {
@@ -409,6 +463,7 @@ pub(super) async fn terminal_control(core: Ctx<'_>, p: ControlParams) -> Result<
             return Ok(result(core, &st, id, request, reply.replayed, None));
         };
         if stamp(core, &st, id, false) == reply.state
+            && !st.guard_changed(id)
             && now_ms() < d.expires_ms
             && st.link(id).is_some()
             && !st.killing.contains(&id)
@@ -480,6 +535,7 @@ fn mutate(core: &Core, st: &mut State, id: u32, p: ControlParams) -> Result<Cont
     let draft = gate.is_some_and(|g| g.draft_pending());
     let busy = gate.is_some_and(|g| g.in_flight()) || st.stitching.contains(&id);
     let was_observing = st.observing(id);
+    let drifted = st.guard_changed(id);
     let status = t.status.as_ref().map(|s| s.state.as_str());
     let nested = !t.records.is_empty();
     let mut delivery = None;
@@ -494,21 +550,25 @@ fn mutate(core: &Core, st: &mut State, id: u32, p: ControlParams) -> Result<Cont
     }
     let c = st.reg.controls.get_mut(&id).ok_or_else(restricted)?;
     c.verify(&p)?;
+    if drifted && matches!(p.op, Offer | Take) {
+        return Err(stale());
+    }
     // Never evict tombstones to admit another operation. Leave room to return control.
-    if c.history.len() >= 4096 && !matches!(p.op, Pause | Cancel | Finish | Reconcile | Recover) {
+    if c.history.len() >= RECEIPT_CAPACITY && !matches!(p.op, Pause | Cancel | Finish | Reconcile | Recover) {
         return Err(RpcError::new("control_full", "control history full", "pause and retain evidence"));
     }
     let outcome = match p.op {
         Inspect => unreachable!(),
         Enroll => "enrolled",
         Resume => {
-            if c.active.is_some() || c.context.is_some() || busy || draft || status == Some("blocked") {
+            if c.active.is_some() || (c.context.is_some() && !drifted) || busy || draft || status == Some("blocked") {
                 return Err(restricted());
             }
             let context = p.context.as_deref().filter(|s| hex(s)).ok_or_else(invalid)?;
             c.grant = c.grant.saturating_add(1);
             c.controller = true;
             c.context = Some(context.into());
+            c.guard = p.guarded.unwrap_or(false).then(|| grant_sample(t, rev));
             "resumed"
         }
         Pause => {
@@ -561,7 +621,7 @@ fn mutate(core: &Core, st: &mut State, id: u32, p: ControlParams) -> Result<Cont
             } else {
                 // Even a packet arriving after successful cancellation cannot
                 // introduce this ID. Never make space by evicting receipts.
-                if c.history.len() >= 4095 {
+                if c.history.len() >= RECEIPT_CAPACITY - 1 {
                     return Err(restricted());
                 }
                 let receipt = ControlReceipt { request_id: target.into(), outcome: "cancelled".into(), proof: None };
@@ -667,4 +727,22 @@ fn mutate(core: &Core, st: &mut State, id: u32, p: ControlParams) -> Result<Cont
     core.save(st);
     core.changed.notify_waiters();
     Ok(result(core, st, id, Some(request), false, delivery))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn absent_guard_keeps_the_rc2_resume_receipt_digest() {
+        let params: ControlParams = serde_json::from_value(serde_json::json!({
+            "terminal":"t1","op":"resume","if_state":"d".repeat(64),"request_id":"resume-01",
+            "key":"a".repeat(64),"context":"c".repeat(64)
+        }))
+        .unwrap();
+        assert_eq!(
+            hash(serde_json::to_vec(&params).unwrap()),
+            "f0360403e85f35820a1fe05f78bf61416a186d744ee0888aced1d1228c6d9268"
+        );
+    }
 }

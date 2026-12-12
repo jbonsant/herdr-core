@@ -24,6 +24,17 @@ On the owning machine, `hc control t1` inspects an existing Core. `hc control t1
 
 Throughout protection, ordinary send (including force), keys, key-based interruption, automatic notes and scroll-driven history capture cannot write. Screen and status observation remain available. Killing is refused while the viewer is fenced. Ordinary human-mode pane closure can still terminate a process. Keep lifecycle privileges away from automation.
 
+## Optional binding at resume
+
+Require `input_control_guarded_v1` in the owning Core's hello features before using this contract. Supply `"guarded": true` only on `resume`. Omitting the field or specifying false selects the original behavior for that grant. Include it on every new grant that needs protection. An exact replay of an older request cannot grant new authority.
+
+1. Verify the live application, conversation and foreground process first. Inspect the current state, reconcile context, then resume. Confirm `mode=controller`, `guarded=true`, `needs_context=false` and no active operation. A first foreground sample arriving after resume can invalidate the grant.
+2. Supply that same context digest at offer and take, with the current `if_state` for each. Core compares the grant's program identity, observed foreground, turn, status timestamp and input/report revision. A fresh inspection cannot erase intervening activity. Core checks again after saving the one-shot claim and before returning the payload.
+3. Treat `control_stale` or `needs_context=true` as a stop. A repeated status report, nested status, completed intervening turn or nonempty DATA on a restricted interactive channel can invalidate the sample. That DATA is discarded, including mouse input or terminal replies carried as legacy DATA. Explicit observers and tagged automatic replies remain unable to write and do not invalidate the sample.
+4. Pause remains available with the grant's authority stamp. A pending offer can be cancelled using its exact ID and current state. Cancellation or expiry of that offer consumes the guarded context. Reserving an unrelated cancellation ID does not. To continue after drift or consumption, reconcile again and explicitly resume with a new request ID and `guarded=true`. Resolve any active operation first. An issued operation still requires settlement or the separate human recovery procedure.
+
+`guarded` describes the grant's policy even while its context needs refresh. It clears on revocation. This check covers only observations that reached Core. A receiver must still enforce application identity, editor and permission checks atomically at acceptance. A pending prompt authorized while working cannot cross a turn boundary on the original guarded grant.
+
 ## Human recovery after receiver failure
 
 First use `hc control t1 --pause` on the owning machine. It works without a hub. If the mode is `draining`, the receiver may already hold a request. Keep monitoring. Prefer a verified receiver finish or independent reconciliation. **An expired deadline, silence, a disconnected hub, a missing process or an empty editor cannot authorize release.**
@@ -53,7 +64,7 @@ Supply `terminal` as an exact local address, such as `t1`, and `op`. Mutations a
 |---|---|---|
 | inspect | optional target | Return current mode, stamps, build, receiver configuration and active operation. Look up a historical receipt by target. Read the separate recovery record, if present. |
 | enroll | key, optional receiver_hash | Protect the live terminal in place. |
-| resume | key, context | Grant after explicit delegation and independent context reconciliation. Context is the caller's SHA-256 over the exact application binding and current intent. A known draft or reported block vetoes the grant. |
+| resume | key, context, optional guarded | Grant after explicit delegation and independent context reconciliation. Context is the caller's SHA-256 over the exact application binding and current intent. A known draft or reported block vetoes the grant. |
 | offer | key, context, kind, turn, expires_ms, text or intent | Use the current grant. A prompt needs nonempty text up to 32 KiB. An interrupt carries only the digest of a verified explicit instruction as intent. The application turn is opaque. The absolute deadline must be within 60 seconds. |
 | cancel | key, target | Cancel a pending offer or reserve a tombstone before it arrives. Never withdraw an issued offer. |
 | take | receiver key, target, context, turn | Atomically consume one matching offer, subject to observed state. Only the first response can carry delivery. A receiver must reject expired, revoked, misbound, unsafe or unverifiable work before any effect. |
@@ -66,7 +77,7 @@ The three final evidence outcomes are `accepted` (prompt), `aborted` (interrupt)
 
 An exact request replay returns the current mode and stored receipt without another effect or payload. Changed reuse conflicts. Look up the **offer ID** for its latest outcome, separately from request history. A take reserves `issued` before transmission. A concurrent veto while the payload is still local can yield `withheld`. A lost response, failed save or disconnect can leave an unresolved issue. Never retry with a new ID. Stale results require fresh inspection. Successful cancellation is durable. An unknown key alone proves nothing.
 
-The private registry retains key hashes, offer metadata, request digests and receipts. Prompt bodies exist only in memory. History is bounded to 4,096 regular entries per retained terminal with room for revocation and settlement. Do not purge unresolved records. Archive settled history before removal. Network disconnects preserve the current mode. Restart, program loss or holder link failure revokes the grant, cancels unissued work and preserves any unresolved issue as draining unless the terminal is already permanently human_only. Old stamps expire. Verify program continuity before granting again. Never run a stock or older writer on protected state.
+The private registry retains key hashes, offer metadata, request digests and receipts. Prompt bodies exist only in memory. Inspection exposes `receipt_capacity` (4,096 regular entries) and `receipts_remaining` per terminal. A cancellation recorded ahead of the offer needs two entries. Replays consume none. At zero, ordinary admission stops while revocation, cancellation of existing work, settlement and recovery remain available. Do not purge unresolved records. Archive settled history before removal. Network disconnects preserve the current mode. Restart, program loss or holder link failure revokes the grant, cancels unissued work and preserves any unresolved issue as draining unless the terminal is already permanently human_only. Old stamps expire. Verify program continuity before granting again. Never run a stock or older writer on protected state.
 
 ## Maintenance
 

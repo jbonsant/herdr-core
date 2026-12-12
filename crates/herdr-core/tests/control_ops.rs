@@ -449,3 +449,194 @@ fn recovery_racing_receiver_finish_has_one_durable_disposition() {
     assert_eq!(ok(&s, winner)["replayed"], true);
     assert!(ctrl(&s, loser)["error"].is_object());
 }
+
+fn strict_grant(s: &Session, id: &str) -> Value {
+    ok(
+        s,
+        json!({"terminal":"t1","op":"resume","if_state":view(s)["state"],"key":key(),
+        "context":context(),"guarded":true,"request_id":id}),
+    )
+}
+
+fn strict_fixture() -> Session {
+    let mut s = Session::new();
+    // Control when foreground observation can drift independently of OSC.
+    s.env.push(("HC_FOREGROUND_MS".into(), "60000".into()));
+    let body = "r state=idle; printf ready; w change; r state=working; r state=idle; printf settled; w done";
+    run(&s, &["sh", "-c", &script(&s, body)]);
+    wait_until("ready", || text(&s, "t1").contains("ready"));
+    guard(&s, true);
+    s
+}
+
+fn cancel_offer(s: &Session, target: &str, id: &str) -> Value {
+    ok(
+        s,
+        json!({"op":"cancel","terminal":"t1","if_state":view(s)["state"],"key":key(),
+        "target":target,"request_id":id}),
+    )
+}
+
+#[test]
+fn guarded_offer_and_take_reject_a_completed_intervening_turn_even_with_fresh_state() {
+    for pending in [false, true] {
+        let s = strict_fixture();
+        let granted = strict_grant(&s, "strict-01");
+        if pending {
+            ok(&s, offer(&s));
+        }
+        touch(&s, "change");
+        wait_until("idle again", || text(&s, "t1").contains("settled"));
+        assert_eq!(get(&s, "t1")["status"]["state"], "idle");
+        let fresh = if pending { take(&s) } else { offer(&s) };
+        assert_ne!(fresh["if_state"], granted["state"]);
+        assert_eq!(ctrl(&s, fresh)["error"]["data"]["kind"], "control_stale");
+        let v = view(&s);
+        assert_eq!(v["mode"], "controller");
+        assert_eq!(v["needs_context"], true);
+        if pending {
+            assert_eq!(v["active"]["outcome"], "pending");
+            assert_eq!(cancel_offer(&s, "offer-001", "cancel-001")["needs_context"], true);
+        }
+        let paused =
+            ok(&s, json!({"terminal":"t1","op":"pause","if_state":granted["authority"],"request_id":"pause-001"}));
+        assert_eq!(paused["mode"], "human");
+        assert_eq!(paused["guarded"], false);
+    }
+}
+
+#[test]
+fn guarded_grant_binds_context_and_cancellation_consumes_only_its_matching_offer() {
+    let s = strict_fixture();
+    let p = json!({"terminal":"t1","op":"resume","if_state":view(&s)["state"],"key":key(),
+        "context":context(),"guarded":true,"request_id":"strict-01"});
+    assert_eq!(ok(&s, p.clone())["guarded"], true);
+    let mut wrong = offer(&s);
+    wrong["context"] = json!("f".repeat(64));
+    assert_eq!(ctrl(&s, wrong)["error"]["data"]["kind"], "input_restricted");
+    ok(&s, offer(&s));
+    let mut wrong = take(&s);
+    wrong["context"] = json!("e".repeat(64));
+    assert_eq!(ctrl(&s, wrong)["error"]["data"]["kind"], "input_restricted");
+    let unrelated = cancel_offer(&s, "unrelated-1", "cancel-001");
+    assert_eq!(unrelated["needs_context"], false);
+    assert_eq!(unrelated["active"]["request_id"], "offer-001");
+    let late = take(&s);
+    let r = cancel_offer(&s, "offer-001", "cancel-002");
+    assert_eq!(r["needs_context"], true);
+    assert_eq!(r["mode"], "controller");
+    assert!(ctrl(&s, late)["error"].is_object());
+    assert!(ctrl(&s, take(&s))["error"].is_object());
+    assert_eq!(ok(&s, p)["needs_context"], true, "an old resume cannot rearm");
+    let mut second = offer(&s);
+    second["request_id"] = json!("offer-002");
+    assert!(ctrl(&s, second.clone())["error"].is_object());
+    let renewed = strict_grant(&s, "strict-02");
+    second["if_state"] = renewed["state"].clone();
+    ok(&s, second);
+    let mut claim = take(&s);
+    claim["target"] = json!("offer-002");
+    let delivered = ok(&s, claim.clone());
+    assert_eq!(delivered["delivery"]["context"], context());
+    assert_eq!(delivered["delivery"]["id"], "offer-002");
+    assert!(ok(&s, claim).get("delivery").is_none());
+}
+
+#[test]
+fn guarded_expiry_consumes_context_but_the_legacy_default_is_unchanged() {
+    for strict in [false, true] {
+        let s = strict_fixture();
+        if strict {
+            strict_grant(&s, "strict-01");
+        } else {
+            grant(&s);
+        }
+        let mut p = offer(&s);
+        p["expires_ms"] = json!(herdr_core::runtime::now_ms() + 400);
+        ok(&s, p.clone());
+        wait_until("expired", || view(&s)["active"].is_null());
+        let r = ok(&s, p);
+        assert_eq!(r["receipt"]["outcome"], "expired");
+        assert_eq!(r["needs_context"], strict);
+        assert!(ctrl(&s, take(&s))["error"].is_object());
+        let mut second = offer(&s);
+        second["request_id"] = json!("offer-002");
+        assert_eq!(ctrl(&s, second)["error"].is_object(), strict);
+        assert_eq!(pause(&s)["mode"], "human");
+    }
+}
+
+#[test]
+fn guarded_input_revision_tracks_declined_typing_without_accepting_bytes() {
+    use common::framed::Viewer;
+    let s = strict_fixture();
+    strict_grant(&s, "strict-01");
+    let mut viewer = Viewer::attach(&s, "t1", 80, 24, json!({}));
+    viewer.shows("ready");
+    let mut observer = Viewer::attach(&s, "t1", 80, 24, json!({"observe":true}));
+    observer.typed(b"ignored");
+    observer.conn.call("terminal.get", json!({"terminal":"t1"}));
+    viewer.conn.send(viewer.channel, herdr_core::wire::AUTOMATIC_INPUT, b"reply");
+    viewer.conn.call("terminal.get", json!({"terminal":"t1"}));
+    ok(&s, offer(&s));
+    viewer.typed(b"intervening");
+    viewer.conn.call("terminal.get", json!({"terminal":"t1"}));
+    assert_eq!(ctrl(&s, take(&s))["error"]["data"]["kind"], "control_stale");
+    assert_eq!(pause(&s)["mode"], "human");
+    assert!(!text(&s, "t1").contains("intervening"));
+}
+
+#[test]
+fn guarded_grant_rejects_changed_foreground_without_an_osc_transition() {
+    let mut s = Session::new();
+    s.env.push(("HC_FOREGROUND_MS".into(), "50".into()));
+    run(&s, &["sh", "-c", &script(&s, "r state=idle; w next; exec sleep 60")]);
+    wait_until("shell observed", || {
+        get(&s, "t1")["foreground"]["name"].as_str().is_some_and(|name| name.contains("sh"))
+    });
+    guard(&s, true);
+    strict_grant(&s, "strict-01");
+    touch(&s, "next");
+    wait_until("program replaced", || get(&s, "t1")["foreground"]["name"] == "sleep");
+    assert_eq!(ctrl(&s, offer(&s))["error"]["data"]["kind"], "control_stale");
+    assert_eq!(pause(&s)["mode"], "human");
+}
+
+#[test]
+fn guarded_cannot_be_supplied_or_downgraded_on_an_offer_or_take() {
+    let s = strict_fixture();
+    strict_grant(&s, "strict-01");
+    let mut p = offer(&s);
+    p["guarded"] = json!(false);
+    assert_eq!(ctrl(&s, p)["error"]["data"]["kind"], "invalid_params");
+    ok(&s, offer(&s));
+    let mut claim = take(&s);
+    claim["guarded"] = json!(true);
+    assert_eq!(ctrl(&s, claim)["error"]["data"]["kind"], "invalid_params");
+    assert_eq!(ok(&s, take(&s))["delivery"]["id"], "offer-001");
+}
+
+#[test]
+fn guarded_repeated_status_consumes_the_sample_until_deliberate_rearm() {
+    let mut s = Session::new();
+    s.env.push(("HC_FOREGROUND_MS".into(), "60000".into()));
+    let body = "r state=idle; printf ready; w again; r state=idle; printf repeated; w done";
+    run(&s, &["sh", "-c", &script(&s, body)]);
+    wait_until("ready", || text(&s, "t1").contains("ready"));
+    guard(&s, true);
+    let granted = strict_grant(&s, "strict-01");
+    let before = get(&s, "t1");
+    touch(&s, "again");
+    wait_until("same status", || text(&s, "t1").contains("repeated"));
+    let after = get(&s, "t1");
+    for field in ["turn", "status", "status_ms"] {
+        assert_eq!(before[field], after[field]);
+    }
+    assert_eq!(ctrl(&s, offer(&s))["error"]["data"]["kind"], "control_stale");
+    assert_eq!(view(&s)["needs_context"], true);
+    let renewed = strict_grant(&s, "strict-02");
+    assert_ne!(renewed["authority"], granted["authority"]);
+    assert_eq!(renewed["needs_context"], false);
+    ok(&s, offer(&s));
+    assert_eq!(ok(&s, take(&s))["delivery"]["id"], "offer-001");
+}
