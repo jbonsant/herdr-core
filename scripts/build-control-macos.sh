@@ -1,0 +1,22 @@
+#!/bin/sh
+# Build only. No install, service changes, signing identity or network enrollment.
+set -eu
+cd "$(dirname "$0")/.."
+test "$(uname -sm)" = "Darwin arm64"
+test "$(rustc --version | cut -d' ' -f2)" = 1.94.1
+test "$("${ZIG:-zig}" version)" = 0.16.0
+test "$(git rev-parse HEAD:vendor/ghostty)" = "$(git -C vendor/ghostty rev-parse HEAD)"
+test -z "$(git status --porcelain --untracked-files=no)"
+export HC_CONTROL_PIN=input-control-v1-rc1 MACOSX_DEPLOYMENT_TARGET=14.0
+# Avoid misaligned LINKEDIT in stripped host proc macros on newer macOS SDKs.
+export CARGO_PROFILE_RELEASE_STRIP=none CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_STRIP=none
+export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+unset CARGO_ENCODED_RUSTFLAGS
+case "$PWD$CARGO_HOME$HOME" in *" "*) echo "Build under a path without spaces." >&2; exit 1 ;; esac
+export RUSTFLAGS="--remap-path-prefix=$HOME=/home/build --remap-path-prefix=$PWD=/src/core --remap-path-prefix=$CARGO_HOME=/src/cargo"
+cargo build --locked --release -p herdr-core
+bin="${CARGO_TARGET_DIR:-target}/release/herdr-core"
+test "$(lipo -archs "$bin")" = arm64
+codesign --verify --strict "$bin"
+otool -l "$bin" | awk '$1=="minos"{print; found=1; if ($2+0>14.0) exit 1} END{if(!found)exit 1}'
+shasum -a 256 "$bin"
